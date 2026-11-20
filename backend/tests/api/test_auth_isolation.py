@@ -14,6 +14,8 @@ from .helpers import (
     LEAD_MEETING_PATHS,
     MISSING_TEAM,
     NOWHERE_SUB_IDS,
+    OBS_LEAD,
+    OBS_SALES,
     OPS,
     SALES,
     SEED_NOW,
@@ -25,13 +27,18 @@ from .helpers import (
     TM_OPS,
     TM_SALES,
     WEB_ORIGIN,
+    WRITE_ENDPOINTS,
     advance,
     assert_error,
     end,
     error_code,
     get_ok,
     http_client,
+    join,
+    meeting_state,
+    mt_path,
     rate,
+    server_ts,
     start_meeting,
     team_snapshot,
     to_conclude,
@@ -100,6 +107,107 @@ def test_API_01_positive_control_own_team_is_readable(as_user: AsUser) -> None:
     assert get_ok(sales, "/api/teams/team_sales")["id"] == SALES
     assert [m["id"] for m in get_ok(sales, "/api/teams/team_sales/scorecard")["measurables"]] == ["m6"]
     assert [i["id"] for i in get_ok(sales, "/api/teams/team_sales/issues")] == ["i8"]
+
+
+# ---------------------------------------------------------------------------
+# API-01b: check order. Team access (404) comes before role (403), input (422) and state (409), so an
+# Observer of ANOTHER team gets the same 404 as for a team that doesn't exist (contracts.md 1, INT-8).
+# ---------------------------------------------------------------------------
+SALES_IDS = {
+    "t": SALES,
+    "m": "m6",
+    "w": "2026-11-02",
+    "i": "i8",
+    "td": "t40",
+    "mt": "<started in the test>",
+    "owner": TM_SALES,
+}
+
+
+@pytest.mark.parametrize("endpoint", WRITE_ENDPOINTS, ids=lambda e: e.name)
+@pytest.mark.parametrize(
+    ("observer", "target", "reader_id", "real_ids"),
+    [
+        pytest.param(OBS_SALES, LEAD, TM_LEAD, LEAD_IDS, id="u7_to_team_lead"),
+        pytest.param(OBS_LEAD, SALES, TM_SALES, SALES_IDS, id="u5_to_team_sales"),
+    ],
+)
+def test_API_01b_observer_of_another_team_gets_404_not_403(
+    as_user: AsUser, endpoint, observer: str, target: str, reader_id: str, real_ids: dict
+) -> None:
+    reader = as_user(reader_id)
+    ids = dict(real_ids)
+    if target == SALES and endpoint.has_subresource and "{mt}" in endpoint.path:
+        ids["mt"] = start_meeting(reader, SALES)["id"]  # a real, active Sales meeting
+    extra = LEAD_MEETING_PATHS if target == LEAD else ()
+    before = team_snapshot(reader, target, extra)
+    caller = as_user(observer)
+
+    r_other_team = endpoint.call(caller, ids)
+    r_missing_team = endpoint.call(caller, {**ids, "t": MISSING_TEAM})
+
+    assert_error(r_other_team, 404, "not_found")
+    assert_error(r_missing_team, 404, "not_found")
+    assert r_other_team.json() == r_missing_team.json(), "INT-8: the 404 must not reveal the team exists"
+    assert team_snapshot(reader, target, extra) == before
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        pytest.param("POST", "/api/teams/{t}/issues", {"title": ""}, id="blank_issue_title"),
+        pytest.param("POST", "/api/teams/{t}/issues", {"title": "x", "owner_id": "u1"}, id="mass_assignment"),
+        pytest.param("PUT", "/api/teams/{t}/measurables/m1/scores/2026-11-10", {"value": 1}, id="not_monday"),
+        pytest.param("POST", "/api/teams/{t}/issues/i6/solve", {"note": "again"}, id="already_solved"),
+        pytest.param(
+            "POST", "/api/teams/{t}/measurables/m2/scores/2026-11-02/issue", None, id="on_track_cell"
+        ),
+    ],
+)
+def test_API_01b_team_check_precedes_validation_and_state(
+    as_user: AsUser, method: str, path: str, body: dict | None
+) -> None:
+    """An Observer of Sales sending invalid input or a state conflict to Leadership still gets the 404."""
+    lead = as_user(TM_LEAD)
+    before = team_snapshot(lead, LEAD, LEAD_MEETING_PATHS)
+    u7 = as_user(OBS_SALES)
+    kwargs = {} if body is None else {"json": body}
+    r_other = u7.request(method, path.format(t=LEAD), **kwargs)
+    r_missing = u7.request(method, path.format(t=MISSING_TEAM), **kwargs)
+    assert_error(r_other, 404, "not_found")
+    assert_error(r_missing, 404, "not_found")
+    assert r_other.json() == r_missing.json()
+    assert team_snapshot(lead, LEAD, LEAD_MEETING_PATHS) == before
+
+
+def test_API_01b_observer_of_sales_cannot_start_or_rate_in_leadership(as_user: AsUser) -> None:
+    """With a live Leadership meeting in Conclude, u7's start (would be 403/409) and rating (would be 403)
+    are both 404, exactly like a team that doesn't exist."""
+    casey = as_user(TM_LEAD)
+    mt = start_meeting(casey)["id"]
+    join(as_user(TM_LEAD_2), mt)
+    to_conclude(casey, mt)
+    before = team_snapshot(casey, LEAD, (*LEAD_MEETING_PATHS, mt_path(LEAD, mt)))
+    u7 = as_user(OBS_SALES)
+
+    for team in (LEAD, MISSING_TEAM):
+        assert_error(u7.post(f"/api/teams/{team}/meetings"), 404, "not_found")
+        assert_error(u7.put(mt_path(team, mt, "/rating"), json={"rating": 9}), 404, "not_found")
+        assert_error(u7.post(mt_path(team, mt, "/join")), 404, "not_found")
+    assert (
+        u7.post("/api/teams/team_lead/meetings").json()
+        == u7.post(f"/api/teams/{MISSING_TEAM}/meetings").json()
+    )
+    assert (
+        u7.put(mt_path(LEAD, mt, "/rating"), json={"rating": 9}).json()
+        == u7.put(mt_path(MISSING_TEAM, mt, "/rating"), json={"rating": 9}).json()
+    )
+
+    assert team_snapshot(casey, LEAD, (*LEAD_MEETING_PATHS, mt_path(LEAD, mt))) == before
+    state = meeting_state(casey, mt)
+    assert state["ratings"] == [] and [a["id"] for a in state["attendees"]] == [TM_LEAD_2, TM_LEAD]
+    # positive control: in its own team the same Observer is refused for its role, with 403
+    assert_error(u7.post("/api/teams/team_sales/meetings"), 403, "forbidden")
 
 
 # ---------------------------------------------------------------------------
@@ -299,7 +407,7 @@ def test_API_10_public_surface_needs_no_session(anon: httpx.Client, path: str) -
     expected_shape = {
         "/api/health": lambda b: b == {"status": "ok"},
         "/api/users": lambda b: [u["id"] for u in b] == [f"u{k}" for k in range(1, 10)],
-        "/api/clock": lambda b: ts(b["now"]) >= ts(SEED_NOW),
+        "/api/clock": lambda b: server_ts(b["now"]) >= ts(SEED_NOW),
         "/openapi.json": lambda b: "/api/health" in b["paths"],
     }[path]
     assert expected_shape(body), body
@@ -349,6 +457,18 @@ def test_API_22_ws_with_foreign_origin_closes_4403(as_user: AsUser, origin: str)
     casey = as_user(TM_LEAD)
     assert ws_expect_close(LEAD, ws_headers(casey, origin)) == 4403
     _assert_ws_opens(LEAD, casey, WEB_ORIGIN)
+
+
+def test_API_22b_ws_without_origin_but_with_session_is_accepted(as_user: AsUser) -> None:
+    """contracts.md section 4: a missing Origin is accepted (only a present, foreign one is refused)."""
+    casey = as_user(TM_LEAD)
+    headers = ws_headers(casey, origin=None)
+    assert "Origin" not in headers
+    ws, hello = ws_open(LEAD, casey, origin=None)
+    ws.close()
+    assert hello["type"] == "hello" and hello["meeting"] is None
+    # and the session check still applies when Origin is absent
+    assert ws_expect_close(LEAD, ws_headers(None, origin=None)) == 4401
 
 
 def test_API_22_positive_control_authorized_sockets_get_hello(as_user: AsUser) -> None:

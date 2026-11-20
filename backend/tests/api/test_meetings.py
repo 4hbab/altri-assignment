@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import date, timedelta
 
 import httpx
 import pytest
@@ -15,6 +15,7 @@ from .helpers import (
     MEASURABLES,
     MEETINGS,
     OBS_LEAD,
+    SEED,
     SUMMARY_KEYS,
     TM_LEAD,
     TM_LEAD_2,
@@ -32,11 +33,14 @@ from .helpers import (
     join,
     meeting_state,
     mt_path,
+    oracle,
     oracle_report,
     pick,
     rate,
+    reset_stack,
     run_concurrently,
     server_now,
+    server_ts,
     start_meeting,
     to_conclude,
     ts,
@@ -113,6 +117,102 @@ def test_API_16_concurrent_starts_create_exactly_one_meeting(as_user: AsUser) ->
     active = get_ok(clients[0], "/api/teams/team_lead/meetings/active")["meeting"]
     assert active["id"] == meeting["id"]
     assert [a["id"] for a in active["attendees"]] == [caller_of[winner]]
+
+
+# ---------------------------------------------------------------------------
+# API-16b..e: every meeting state change is safe under 10 identical concurrent requests (contracts.md 1)
+# ---------------------------------------------------------------------------
+N_CONCURRENT = 10
+
+
+def _no_500(responses: list[httpx.Response]) -> list[int]:
+    statuses = [r.status_code for r in responses]
+    assert all(s < 500 for s in statuses), [(r.status_code, r.text) for r in responses]
+    return statuses
+
+
+def test_API_16b_concurrent_identical_advances_exactly_one_wins(as_user: AsUser) -> None:
+    casey = as_user(TM_LEAD)
+    mt = start_meeting(casey)["id"]
+    clients = [as_user(TM_LEAD) for _ in range(N_CONCURRENT)]  # the facilitator on several devices
+    path = mt_path(LEAD, mt, "/advance")
+
+    responses = run_concurrently(
+        [lambda c=c: c.post(path, json={"from_section": "scorecard"}) for c in clients]
+    )
+
+    statuses = _no_500(responses)
+    assert statuses.count(200) == 1, [(r.status_code, r.text) for r in responses]
+    assert statuses.count(409) == N_CONCURRENT - 1, statuses
+    for r in responses:
+        if r.status_code == 409:
+            assert_error(r, 409, "conflict")
+    winner = responses[statuses.index(200)].json()
+    state = meeting_state(casey, mt)
+    assert state["section"] == "ids", "advanced exactly once, not to Conclude"
+    assert state["section_started_at"] == winner["section_started_at"]
+
+
+def test_API_16c_concurrent_ratings_by_one_user_keep_one_row(as_user: AsUser) -> None:
+    casey = as_user(TM_LEAD)
+    mt = start_meeting(casey)["id"]
+    to_conclude(casey, mt)
+    clients = [as_user(TM_LEAD) for _ in range(N_CONCURRENT)]
+    path = mt_path(LEAD, mt, "/rating")
+
+    responses = run_concurrently(
+        [lambda c=c, v=v: c.put(path, json={"rating": v}) for v, c in enumerate(clients, start=1)]
+    )
+
+    statuses = _no_500(responses)
+    assert statuses == [200] * N_CONCURRENT, [(r.status_code, r.text) for r in responses]
+    state = meeting_state(casey, mt)
+    assert len(state["ratings"]) == 1, f"one rating per (meeting, user): {state['ratings']}"
+    kept = state["ratings"][0]
+    assert kept["user_id"] == TM_LEAD and kept["rating"] in range(1, N_CONCURRENT + 1), kept
+    assert state["average_rating"] == float(kept["rating"])
+
+
+def test_API_16d_concurrent_joins_by_one_user_add_one_attendee(as_user: AsUser) -> None:
+    casey = as_user(TM_LEAD)
+    mt = start_meeting(casey)["id"]
+    path = mt_path(LEAD, mt, "/join")
+    for user_id, expected in ((TM_LEAD_2, [TM_LEAD_2, TM_LEAD]), (TM_LEAD, [TM_LEAD_2, TM_LEAD])):
+        clients = [as_user(user_id) for _ in range(N_CONCURRENT)]
+        responses = run_concurrently([lambda c=c: c.post(path) for c in clients])
+        statuses = _no_500(responses)
+        assert statuses == [200] * N_CONCURRENT, [(r.status_code, r.text) for r in responses]
+        assert [a["id"] for a in meeting_state(casey, mt)["attendees"]] == expected, user_id
+    # a third wave for a user who already joined changes nothing
+    clients = [as_user(TM_LEAD_2) for _ in range(N_CONCURRENT)]
+    _no_500(run_concurrently([lambda c=c: c.post(path) for c in clients]))
+    assert [a["id"] for a in meeting_state(casey, mt)["attendees"]] == [TM_LEAD_2, TM_LEAD]
+
+
+def test_API_16e_concurrent_solves_exactly_one_wins_and_its_note_is_kept(as_user: AsUser) -> None:
+    users = [ADMIN, TM_LEAD_2, TM_LEAD, TM_LEAD_3]
+    clients = [as_user(users[k % len(users)]) for k in range(N_CONCURRENT)]
+    notes = [f"Concurrent note {k}" for k in range(N_CONCURRENT)]
+    path = "/api/teams/team_lead/issues/i1/solve"
+
+    responses = run_concurrently(
+        [lambda c=c, n=n: c.post(path, json={"note": n}) for c, n in zip(clients, notes, strict=True)]
+    )
+
+    statuses = _no_500(responses)
+    assert statuses.count(200) == 1, [(r.status_code, r.text) for r in responses]
+    assert statuses.count(409) == N_CONCURRENT - 1, statuses
+    for r in responses:
+        if r.status_code == 409:
+            assert_error(r, 409, "conflict")
+    k = statuses.index(200)
+    winner = responses[k].json()
+    assert winner["id"] == "i1" and winner["resolution_note"] == notes[k]
+    solved = get_ok(clients[0], "/api/teams/team_lead/issues?status=solved")
+    assert [i["id"] for i in solved] == ["i1", "i6", "i7"]
+    assert solved[0]["resolution_note"] == notes[k], "the winner's note is the one stored"
+    assert solved[0]["solved_at"] == winner["solved_at"]
+    assert "i1" not in [i["id"] for i in get_ok(clients[0], "/api/teams/team_lead/issues")]
 
 
 # ---------------------------------------------------------------------------
@@ -227,10 +327,9 @@ def expected_seeded_summary(meeting_id: str) -> dict:
 
 
 def _normalize_summary(s: dict) -> dict:
-    out = pick(s, SUMMARY_KEYS)
-    for key in ("measurables", "issues", "todos", "attendees"):  # list order is not part of the contract
-        out[key] = sorted(out[key], key=lambda x: x["id"])
-    return out
+    # Only picks the contract keys. List order IS part of the contract (contracts.md section 4: id lists
+    # sorted as plain strings, object lists sorted by id), so nothing is re-sorted here.
+    return pick(s, SUMMARY_KEYS)
 
 
 @pytest.mark.parametrize("meeting_id", ["mt1", "mt2"])
@@ -286,7 +385,7 @@ def test_API_21_timer_state_and_overrun(as_user: AsUser) -> None:
     assert started["section"] == "scorecard"
     assert started["section_started_at"] == started["started_at"]
     assert_between(started["started_at"], t0, t1)
-    assert_between(started["server_now"], t0, t1)
+    assert_between(started["server_now"], t0, t1, parse=server_ts)
     assert started["section_limit_seconds"] == 300
     assert 0 <= started["section_elapsed_seconds"] <= 5
     assert started["over_time"] is False
@@ -298,7 +397,7 @@ def test_API_21_timer_state_and_overrun(as_user: AsUser) -> None:
     assert state["section_started_at"] == started["section_started_at"]
     assert state["over_time"] is True
     assert 360 <= state["section_elapsed_seconds"] <= 360 + 15
-    assert ts(state["server_now"]) >= now
+    assert server_ts(state["server_now"]) >= now
     assert_timer_consistent(state)
     active = get_ok(casey, "/api/teams/team_lead/meetings/active")["meeting"]
     assert active["section"] == "scorecard" and active["over_time"] is True
@@ -325,3 +424,52 @@ def test_API_21_ended_meeting_reports_ended_at_and_no_live_timer_change(as_user:
     state = meeting_state(casey, mt)
     assert state["status"] == "ended" and state["ended_at"] == summary["ended_at"]
     assert ts(state["ended_at"]) >= ts(state["started_at"])
+
+
+# ---------------------------------------------------------------------------
+# API-47b: INT-3 at the live week boundary (Sunday 23:30 vs Monday 00:00 in Chicago, CST after DST)
+# ---------------------------------------------------------------------------
+def _oracle_meeting_status(now: str, scorecard_week: str, meeting_week: str) -> dict[str, str]:
+    o = oracle.Oracle(SEED, oracle.parse_ts(now))
+    w, cw = date.fromisoformat(scorecard_week), date.fromisoformat(meeting_week)
+    return {m["id"]: o.measurable_status(m, w, cw) for m in SEED["measurables"] if m["team_id"] == LEAD}
+
+
+@pytest.mark.parametrize(
+    ("now", "scorecard_week", "meeting_week"),
+    [
+        pytest.param("2026-11-16T05:30:00Z", "2026-11-02", "2026-11-09", id="sun_23_30_local"),
+        pytest.param("2026-11-16T06:00:00Z", "2026-11-09", "2026-11-16", id="mon_00_00_local"),
+    ],
+)
+def test_API_47b_scorecard_week_follows_the_local_week_at_start(
+    as_user: AsUser, now: str, scorecard_week: str, meeting_week: str
+) -> None:
+    reset_stack(now)
+    casey = as_user(TM_LEAD)  # log in after the reset
+    started = start_meeting(casey)
+    assert started["scorecard_week"] == scorecard_week, f"started at {now}"
+    summary = end(casey, started["id"])
+    assert summary["scorecard_week"] == scorecard_week
+    expected = _oracle_meeting_status(now, scorecard_week, meeting_week)
+    assert summary["measurable_status"] == expected
+    assert summary["measurables"] == [
+        {"id": m, "name": MEASURABLES[m]["name"], "status": expected[m]} for m in sorted(expected)
+    ]
+    assert get_ok(casey, mt_path(LEAD, started["id"], "/summary")) == summary
+
+
+def test_API_47b_plan_values_at_the_boundary(as_user: AsUser) -> None:
+    """Hand-checked against seed.json, independent of the oracle: for week Nov 9 at a meeting in week
+    Nov 16, the unscored m1..m4 cells are closed (off_track), and m5 = 520 meets >= 500."""
+    reset_stack("2026-11-16T06:00:00Z")
+    casey = as_user(TM_LEAD)
+    summary = end(casey, start_meeting(casey)["id"])
+    assert summary["scorecard_week"] == "2026-11-09"
+    assert summary["measurable_status"] == {
+        "m1": "off_track",
+        "m2": "off_track",
+        "m3": "off_track",
+        "m4": "off_track",
+        "m5": "on_track",
+    }

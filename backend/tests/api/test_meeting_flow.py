@@ -50,6 +50,7 @@ from .helpers import (
     pick,
     rate,
     server_now,
+    server_ts,
     set_clock,
     start_meeting,
     to_conclude,
@@ -183,16 +184,14 @@ def test_API_43_full_meeting_lifecycle_and_summary(as_user: AsUser) -> None:
         "attendee_ids": [TM_LEAD_2, TM_LEAD, OBS_LEAD],
         "rating": 9.0,
         "measurables": [
-            {"id": m, "name": MEASURABLES[m]["name"], "status": st} for m, st in statuses.items()
+            {"id": m, "name": MEASURABLES[m]["name"], "status": statuses[m]} for m in sorted(statuses)
         ],
         "issues": [{"id": "i2", "title": "Two key accounts at risk"}],
         "todos": [{"id": todo["id"], "title": "Exec call with account", "owner": user_ref(TM_LEAD_2)}],
         "attendees": [user_ref(TM_LEAD_2), user_ref(TM_LEAD), user_ref(OBS_LEAD)],
     }
-    got = pick(summary, SUMMARY_KEYS)
-    for key in ("measurables", "issues", "todos", "attendees"):
-        got[key] = sorted(got[key], key=lambda x: x["id"])
-    assert got == expected
+    # exact order: id lists sorted as plain strings, object lists sorted by id (contracts.md section 4)
+    assert pick(summary, SUMMARY_KEYS) == expected
     assert_between(summary["ended_at"], t2, t3)
 
     # --- after the end
@@ -256,7 +255,7 @@ def test_API_44_server_now_tracks_the_test_clock(as_user: AsUser) -> None:
     mt = start_meeting(casey)["id"]
     pinned = ts(set_clock("2026-11-11T17:00:00Z"))
     s = meeting_state(casey, mt)
-    assert pinned <= ts(s["server_now"]) <= pinned + timedelta(seconds=15)
+    assert pinned <= server_ts(s["server_now"]) <= pinned + timedelta(seconds=15)
     assert s["section_elapsed_seconds"] >= (pinned - ts(s["section_started_at"])).total_seconds() - 1
     assert s["over_time"] is True
     assert_timer_consistent(s)

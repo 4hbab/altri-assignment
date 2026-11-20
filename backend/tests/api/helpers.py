@@ -13,6 +13,8 @@ import contextlib
 import importlib.util
 import json
 import re
+import socket
+import struct
 import sys
 import threading
 import time
@@ -262,18 +264,30 @@ def fmt(dt: datetime) -> str:
     return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+SERVER_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
+
+
+def server_ts(value: Any) -> datetime:
+    """Parse a server clock reading: `server_now` (MeetingState, hello, time_sync) and `GET /api/clock`
+    use millisecond precision, `2026-11-11T15:00:00.123Z` (contracts.md section 1)."""
+    assert isinstance(value, str) and SERVER_TS_RE.match(value), (
+        f"not a millisecond-precision server timestamp: {value!r}"
+    )
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=UTC)
+
+
 def server_now() -> datetime:
     with http_client() as c:
         r = c.get("/api/clock")
         assert r.status_code == 200, r.text
-        return ts(r.json()["now"])
+        return server_ts(r.json()["now"])
 
 
 SLACK = timedelta(seconds=1)  # second-precision timestamps may be truncated or rounded
 
 
-def assert_between(value: Any, lo: datetime, hi: datetime) -> datetime:
-    t = ts(value)
+def assert_between(value: Any, lo: datetime, hi: datetime, parse: Callable[[Any], datetime] = ts) -> datetime:
+    t = parse(value)
     assert lo - SLACK <= t <= hi + SLACK, f"{value} not within [{fmt(lo)}, {fmt(hi)}]"
     return t
 
@@ -475,7 +489,7 @@ def assert_timer_consistent(state: dict[str, Any]) -> None:
     """section_elapsed_seconds is derived from server_now and section_started_at (MT-5)."""
     elapsed = state["section_elapsed_seconds"]
     assert isinstance(elapsed, int) and not isinstance(elapsed, bool) and elapsed >= 0, state
-    derived = (ts(state["server_now"]) - ts(state["section_started_at"])).total_seconds()
+    derived = (server_ts(state["server_now"]) - ts(state["section_started_at"])).total_seconds()
     assert abs(elapsed - derived) <= 1, f"elapsed {elapsed} vs server_now - section_started_at {derived}"
     assert state["section_limit_seconds"] == SECTION_LIMITS[state["section"]], state
     assert state["over_time"] is (elapsed > state["section_limit_seconds"]), state
@@ -633,6 +647,24 @@ def ws_drain(ws: ClientConnection, quiet: float = 0.3) -> list[dict[str, Any]]:
             out.append(ws_recv_json(ws, timeout=quiet))
         except TimeoutError:
             return out
+
+
+def ws_kill_transport(ws: ClientConnection) -> None:
+    """Drop a socket the way a dead network does: no close frame, the TCP connection is reset (RST)."""
+    sock = ws.socket
+    with contextlib.suppress(OSError):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    # shutdown() (unlike close()) acts on the connection itself, so the client's blocked reader thread
+    # wakes up on EOF instead of keeping the socket alive; it can no longer send a close frame.
+    with contextlib.suppress(OSError):
+        sock.shutdown(socket.SHUT_RDWR)
+    with contextlib.suppress(OSError):
+        sock.close()
+
+
+def raw_request(client: httpx.Client, method: str, path: str, body: str) -> httpx.Response:
+    """Send a JSON body exactly as written (e.g. `NaN`, `1e13`), bypassing httpx's own JSON encoder."""
+    return client.request(method, path, content=body.encode(), headers={"Content-Type": "application/json"})
 
 
 def is_team_event(msg: dict[str, Any]) -> bool:

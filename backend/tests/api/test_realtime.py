@@ -9,6 +9,7 @@ API-51  time_sync after a test clock change; ping / pong ......... INT-4, MT-5
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
@@ -30,9 +31,13 @@ from .helpers import (
     advance_clock,
     assert_timer_consistent,
     end,
+    get_ok,
     is_team_event,
     join,
+    meeting_state,
+    mt_path,
     rate,
+    server_ts,
     set_clock,
     start_meeting,
     strip_volatile,
@@ -40,6 +45,7 @@ from .helpers import (
     ts,
     ws_assert_silent,
     ws_drain,
+    ws_kill_transport,
     ws_recv_json,
     ws_wait_for,
 )
@@ -65,10 +71,10 @@ def invalidates(resource: str) -> Callable[[dict], bool]:
 # ---------------------------------------------------------------------------
 def test_API_48_hello_without_active_meeting(as_user: AsUser, sockets) -> None:
     casey = as_user(TM_LEAD)
-    clock = ts(casey.get("/api/clock").json()["now"])
+    clock = server_ts(casey.get("/api/clock").json()["now"])
     _, hello = sockets.open(LEAD, casey)
     assert hello["meeting"] is None
-    assert clock <= ts(hello["server_now"]) <= clock + timedelta(seconds=15)
+    assert clock <= server_ts(hello["server_now"]) <= clock + timedelta(seconds=15)
 
 
 def test_API_48_hello_snapshot_matches_rest_state_and_reconnect_resnapshots(as_user: AsUser, sockets) -> None:
@@ -90,7 +96,7 @@ def test_API_48_hello_snapshot_matches_rest_state_and_reconnect_resnapshots(as_u
     assert 120 <= m["section_elapsed_seconds"] <= 135
     assert_timer_consistent(m)
     assert [a["id"] for a in m["attendees"]] == [TM_LEAD_2, TM_LEAD]
-    assert abs((ts(hello2["server_now"]) - ts(m["server_now"])).total_seconds()) <= 1
+    assert abs((server_ts(hello2["server_now"]) - server_ts(m["server_now"])).total_seconds()) <= 1
 
 
 def test_API_48_observer_and_admin_late_join_get_snapshot(as_user: AsUser, sockets) -> None:
@@ -174,6 +180,71 @@ def test_API_49_every_attendee_socket_receives_the_advance(as_user: AsUser, sock
         assert msg["meeting"]["section_started_at"] == state["section_started_at"]
 
 
+def test_API_49b_conclude_stays_live_when_data_changes(as_user: AsUser, sockets) -> None:
+    """contracts.md section 4: a data change that alters the active meeting's todos_created or
+    issues_solved also sends a `meeting` message, so Conclude updates without a refresh."""
+    casey, blake = as_user(TM_LEAD), as_user(TM_LEAD_2)
+    mt = start_meeting(casey)["id"]
+    join(blake, mt)
+    to_conclude(casey, mt)
+    f_ws, _ = sockets.open(LEAD, casey)
+    ws_drain(f_ws, quiet=0.2)
+
+    r = blake.post("/api/teams/team_lead/issues/i3/todos", json={"title": "Live to-do", "owner_id": TM_LEAD})
+    assert r.status_code == 201, r.text
+    todo_id = r.json()["id"]
+    msg = ws_wait_for(
+        f_ws,
+        meeting_msg(mt, lambda m: todo_id in [t["id"] for t in m["todos_created"]]),
+        SYNC_BUDGET_S,
+        "meeting message with the new To-Do",
+    )
+    assert [t for t in msg["meeting"]["todos_created"] if t["id"] == todo_id][0]["source_issue"]["id"] == "i3"
+
+    r = blake.post("/api/teams/team_lead/issues/i1/solve", json={"note": "Solved in Conclude"})
+    assert r.status_code == 200, r.text
+    msg = ws_wait_for(
+        f_ws,
+        meeting_msg(mt, lambda m: "i1" in [i["id"] for i in m["issues_solved"]]),
+        SYNC_BUDGET_S,
+        "meeting message with the solved Issue",
+    )
+    m = msg["meeting"]
+    assert todo_id in [t["id"] for t in m["todos_created"]], "earlier change still included"
+    assert [i for i in m["issues_solved"] if i["id"] == "i1"][0]["resolution_note"] == "Solved in Conclude"
+    assert m["section"] == "conclude" and m["status"] == "active"
+
+
+def test_API_49c_a_dead_socket_does_not_block_the_others(as_user: AsUser, sockets) -> None:
+    casey = as_user(TM_LEAD)
+    mt = start_meeting(casey)["id"]
+    socks = []
+    for user_id in (TM_LEAD_2, OBS_LEAD, ADMIN):
+        c = as_user(user_id)
+        join(c, mt)
+        ws, _ = sockets.open(LEAD, c)
+        socks.append(ws)
+    for ws in socks:
+        ws_drain(ws, quiet=0.2)
+    dead, alive = socks[0], socks[1:]
+    ws_kill_transport(dead)  # no close frame: the server finds out only when it writes
+
+    for from_section, to_section in (("scorecard", "ids"), ("ids", "conclude")):
+        advance(casey, mt, from_section)
+        for ws in alive:
+            ws_wait_for(
+                ws,
+                meeting_msg(mt, lambda m, s=to_section: m["section"] == s),
+                SYNC_BUDGET_S,
+                f"advance to {to_section} on a live socket after a peer died",
+            )
+    # and a data change still reaches the live sockets
+    r = as_user(TM_LEAD_2).post("/api/teams/team_lead/issues", json={"title": "After the drop"})
+    assert r.status_code == 201, r.text
+    for ws in alive:
+        ws_wait_for(ws, invalidates("issues"), SYNC_BUDGET_S, "invalidate after a peer died")
+
+
 # ---------------------------------------------------------------------------
 # API-50: invalidate messages for data changes, team-scoped
 # ---------------------------------------------------------------------------
@@ -216,6 +287,178 @@ def test_API_50_data_change_invalidates_same_team_within_1s(
     ws_assert_silent(sales_ws, is_team_event, SYNC_BUDGET_S, f"Leadership {name} on the Sales socket")
 
 
+# API-50b: every message is sent after the commit. A client that refetches as soon as the message
+# arrives already sees the change. The write runs on a thread so the GET can race the HTTP response.
+CHANGE_VISIBLE: dict[str, tuple[str, Callable[[Any], bool]]] = {
+    "score": (
+        "/api/teams/team_lead/scorecard",
+        lambda sc: (
+            [
+                c["value"]
+                for m in sc["measurables"]
+                if m["id"] == "m1"
+                for c in m["cells"]
+                if c["week_start"] == "2026-11-09"
+            ]
+            == [12]
+        ),
+    ),
+    "make_issue": (
+        "/api/teams/team_lead/issues",
+        lambda issues: any(
+            i["source"]
+            == {"measurable_id": "m3", "measurable_name": "Avg first response", "week_start": "2026-11-02"}
+            for i in issues
+        ),
+    ),
+    "create_issue": (
+        "/api/teams/team_lead/issues",
+        lambda issues: "Realtime probe" in [i["title"] for i in issues],
+    ),
+    "priority": (
+        "/api/teams/team_lead/issues",
+        lambda issues: [i["priority"] for i in issues if i["id"] == "i4"] == [5],
+    ),
+    "add_todo": (
+        "/api/teams/team_lead/todos",
+        lambda body: "RT to-do" in [t["title"] for t in body["todos"]],
+    ),
+    "solve": (
+        "/api/teams/team_lead/issues?status=solved",
+        lambda issues: [i["resolution_note"] for i in issues if i["id"] == "i1"] == ["Solved live"],
+    ),
+    "todo_done": (
+        "/api/teams/team_lead/todos",
+        lambda body: [t["done_at"] is not None for t in body["todos"] if t["id"] == "t31"] == [True],
+    ),
+    "todo_undo": (
+        "/api/teams/team_lead/todos",
+        lambda body: [t["done_at"] for t in body["todos"] if t["id"] == "t20"] == [None],
+    ),
+}
+assert set(CHANGE_VISIBLE) == {c[0] for c in LEAD_CHANGES}
+
+
+class _Background:
+    """Runs one request on a thread; `result()` joins it and returns the response."""
+
+    def __init__(self, fn: Callable[[], httpx.Response]):
+        self._out: list[Any] = []
+        self._thread = threading.Thread(target=lambda: self._out.append(_capture(fn)), daemon=True)
+        self._thread.start()
+
+    def result(self, timeout: float = 15.0) -> httpx.Response:
+        self._thread.join(timeout)
+        assert self._out, "the background request did not finish"
+        value = self._out[0]
+        if isinstance(value, BaseException):
+            raise value
+        return value
+
+
+def _capture(fn: Callable[[], Any]) -> Any:
+    try:
+        return fn()
+    except Exception as exc:  # noqa: BLE001 - re-raised in result()
+        return exc
+
+
+@pytest.mark.parametrize(
+    ("name", "method", "path", "body", "resource"), LEAD_CHANGES, ids=[c[0] for c in LEAD_CHANGES]
+)
+def test_API_50b_invalidate_is_sent_after_commit(
+    as_user: AsUser, sockets, name: str, method: str, path: str, body: dict | None, resource: str
+) -> None:
+    blake, reader = as_user(TM_LEAD_2), as_user(OBS_LEAD)
+    ws, _ = sockets.open(LEAD, as_user(TM_LEAD))
+    ws_drain(ws, quiet=0.2)
+    read_path, visible = CHANGE_VISIBLE[name]
+    assert not visible(get_ok(reader, read_path)), f"precondition: {name} is not visible yet"
+
+    kwargs = {} if body is None else {"json": body}
+    write = _Background(lambda: blake.request(method, path, **kwargs))
+    ws_wait_for(ws, invalidates(resource), 3.0, f"invalidate {resource} after {name}")
+    seen = get_ok(reader, read_path)  # immediately, possibly before the write's response is back
+    r = write.result()
+    assert r.status_code in (200, 201), f"{name}: {r.status_code} {r.text}"
+    assert visible(seen), f"{name}: the invalidate arrived before the change was readable: {seen}"
+
+
+MEETING_STEPS = ["start", "join", "advance_ids", "advance_conclude", "rating", "end"]
+
+
+def test_API_50b_meeting_message_is_sent_after_commit(as_user: AsUser, sockets) -> None:
+    casey, blake, reader = as_user(TM_LEAD), as_user(TM_LEAD_2), as_user(OBS_LEAD)
+    ws, _ = sockets.open(LEAD, reader)
+    ws_drain(ws, quiet=0.2)
+    mt: dict[str, str] = {}
+
+    def state() -> dict:
+        return meeting_state(reader, mt["id"])
+
+    steps: list[tuple[str, Callable[[], httpx.Response], Callable[[dict], bool], Callable[[], bool]]] = [
+        (
+            "start",
+            lambda: casey.post("/api/teams/team_lead/meetings"),
+            lambda m: m["status"] == "active",
+            lambda: (
+                (get_ok(reader, "/api/teams/team_lead/meetings/active")["meeting"] or {}).get("id")
+                == mt.get("id")
+            ),
+        ),
+        (
+            "join",
+            lambda: blake.post(mt_path(LEAD, mt["id"], "/join")),
+            lambda m: TM_LEAD_2 in [a["id"] for a in m["attendees"]],
+            lambda: [a["id"] for a in state()["attendees"]] == [TM_LEAD_2, TM_LEAD],
+        ),
+        (
+            "advance_ids",
+            lambda: casey.post(mt_path(LEAD, mt["id"], "/advance"), json={"from_section": "scorecard"}),
+            lambda m: m["section"] == "ids",
+            lambda: state()["section"] == "ids",
+        ),
+        (
+            "advance_conclude",
+            lambda: casey.post(mt_path(LEAD, mt["id"], "/advance"), json={"from_section": "ids"}),
+            lambda m: m["section"] == "conclude",
+            lambda: state()["section"] == "conclude",
+        ),
+        (
+            "rating",
+            lambda: blake.put(mt_path(LEAD, mt["id"], "/rating"), json={"rating": 7}),
+            lambda m: m["ratings"] == [{"user_id": TM_LEAD_2, "rating": 7}],
+            lambda: state()["ratings"] == [{"user_id": TM_LEAD_2, "rating": 7}],
+        ),
+        (
+            "end",
+            lambda: casey.post(mt_path(LEAD, mt["id"], "/end")),
+            lambda m: m["status"] == "ended",
+            lambda: (
+                state()["status"] == "ended"
+                and get_ok(reader, "/api/teams/team_lead/meetings/active") == {"meeting": None}
+                and reader.get(mt_path(LEAD, mt["id"], "/summary")).status_code == 200
+            ),
+        ),
+    ]
+    assert [s[0] for s in steps] == MEETING_STEPS
+
+    for name, call, matches, visible in steps:
+        write = _Background(call)
+        msg = ws_wait_for(
+            ws,
+            lambda m, matches=matches: m["type"] == "meeting" and matches(m["meeting"]),
+            3.0,
+            f"meeting message for {name}",
+        )
+        mt.setdefault("id", msg["meeting"]["id"])
+        assert msg["meeting"]["id"] == mt["id"]
+        ok = visible()  # immediately, possibly before the write's response is back
+        r = write.result()
+        assert r.status_code in (200, 201), f"{name}: {r.status_code} {r.text}"
+        assert ok, f"{name}: the meeting message arrived before the change was readable"
+
+
 def test_API_50_refused_write_broadcasts_nothing(as_user: AsUser, sockets) -> None:
     lead_ws, _ = sockets.open(LEAD, as_user(TM_LEAD))
     observer = as_user(OBS_LEAD)
@@ -246,11 +489,11 @@ def test_API_51_clock_advance_broadcasts_time_sync(as_user: AsUser, sockets) -> 
     now = ts(advance_clock(360))
     for ws in (lead_ws, sales_ws):
         msg = ws_wait_for(ws, lambda m: m["type"] == "time_sync", SYNC_BUDGET_S, "time_sync after advance")
-        assert abs((ts(msg["server_now"]) - now).total_seconds()) <= 2
+        assert abs((server_ts(msg["server_now"]) - now).total_seconds()) <= 2
 
     pinned = ts(set_clock("2026-11-12T15:00:00Z"))
     msg = ws_wait_for(lead_ws, lambda m: m["type"] == "time_sync", SYNC_BUDGET_S, "time_sync after set")
-    assert abs((ts(msg["server_now"]) - pinned).total_seconds()) <= 2
+    assert abs((server_ts(msg["server_now"]) - pinned).total_seconds()) <= 2
 
 
 def test_API_51_ping_pong(as_user: AsUser, sockets) -> None:

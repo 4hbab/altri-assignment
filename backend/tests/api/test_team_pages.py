@@ -21,6 +21,8 @@ API-42  created_at follows the advancing clock .................. INT-2, INT-4, 
 
 from __future__ import annotations
 
+import secrets
+import time
 from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
@@ -47,6 +49,7 @@ from .helpers import (
     TM_SALES,
     TODO_KEYS,
     USERS,
+    WEB_ORIGIN,
     WINDOW,
     advance_clock,
     assert_between,
@@ -63,9 +66,12 @@ from .helpers import (
     seed_score,
     seed_todo_order,
     server_now,
+    server_ts,
     set_clock,
+    start_meeting,
     ts,
     user_ref,
+    ws_expect_close,
 )
 
 pytestmark = pytest.mark.api
@@ -121,21 +127,86 @@ def test_API_26_sign_out_clears_the_session(as_user: AsUser) -> None:
     assert_error(client.get("/api/teams/team_lead/scorecard"), 401, "unauthenticated")
 
 
+def test_API_26b_replaying_a_signed_out_session_cookie_is_401_and_4401(as_user: AsUser) -> None:
+    """Sessions are server-side (contracts.md section 3, `sessions`): sign-out revokes the id itself, so a
+    copy of the cookie taken before sign-out is useless afterwards, over REST and over the WebSocket."""
+    casey = as_user(TM_LEAD)
+    old = casey.cookies.get("l10_session")
+    assert old
+    replay_headers = {"Cookie": f"l10_session={old}"}
+
+    with http_client() as replay:  # positive control: before sign-out the copied value works anywhere
+        r = replay.get("/api/me", headers=replay_headers)
+        assert r.status_code == 200 and r.json()["id"] == TM_LEAD, r.text
+
+    assert casey.delete("/api/session").status_code == 204
+
+    with http_client() as replay:
+        assert_error(replay.get("/api/me", headers=replay_headers), 401, "unauthenticated")
+        assert_error(
+            replay.get("/api/teams/team_lead/scorecard", headers=replay_headers), 401, "unauthenticated"
+        )
+        assert_error(
+            replay.post("/api/teams/team_lead/issues", headers=replay_headers, json={"title": "Replay"}),
+            401,
+            "unauthenticated",
+        )
+    assert ws_expect_close(LEAD, {**replay_headers, "Origin": WEB_ORIGIN}) == 4401
+    assert "Replay" not in [i["title"] for i in get_ok(as_user(TM_LEAD_2), "/api/teams/team_lead/issues")]
+
+
+def test_API_26c_unknown_or_tampered_session_id_is_401(as_user: AsUser) -> None:
+    """A session id is looked up server-side: random ids of the right size, and a real id with one
+    character changed, are not sessions."""
+    casey = as_user(TM_LEAD)
+    real = casey.cookies.get("l10_session")
+    assert real
+    flipped = real[:-1] + ("A" if real[-1] != "A" else "B")
+    candidates = [
+        secrets.token_urlsafe(32),
+        secrets.token_hex(16),
+        secrets.token_hex(32),
+        flipped,
+        real + "x",
+    ]
+    for value in candidates:
+        headers = {"Cookie": f"l10_session={value}"}
+        with http_client() as forged:
+            assert_error(forged.get("/api/me", headers=headers), 401, "unauthenticated")
+            assert_error(forged.get("/api/teams/team_lead/issues", headers=headers), 401, "unauthenticated")
+        assert ws_expect_close(LEAD, {**headers, "Origin": WEB_ORIGIN}) == 4401, value
+    assert get_ok(casey, "/api/me")["id"] == TM_LEAD, "positive control: the real session still works"
+
+
+def test_API_26d_clock_and_server_now_have_millisecond_precision(as_user: AsUser) -> None:
+    """contracts.md section 1: GET /api/clock and every `server_now` carry milliseconds (`...:00.123Z`);
+    every other timestamp has second precision."""
+    casey = as_user(TM_LEAD)
+    clock = server_ts(get_ok(casey, "/api/clock")["now"])
+    state = start_meeting(casey)
+    now = server_ts(state["server_now"])
+    assert clock <= now + timedelta(seconds=1)
+    assert ts(state["started_at"]) <= now  # other timestamps keep second precision
+    assert ts(state["section_started_at"]) == ts(state["started_at"])
+    active = get_ok(casey, "/api/teams/team_lead/meetings/active")["meeting"]
+    assert server_ts(active["server_now"]) >= now
+
+
 def test_API_26_health_and_clock_are_public(anon: httpx.Client) -> None:
     r = anon.get("/api/health")
     assert r.status_code == 200 and r.json() == {"status": "ok"}
-    now = ts(anon.get("/api/clock").json()["now"])
+    now = server_ts(anon.get("/api/clock").json()["now"])
     pinned = ts(SEED_NOW)
     assert pinned <= now <= pinned + timedelta(seconds=60), "reset pins the clock to the seed's now (INT-4)"
 
 
 def test_API_26_clock_reflects_test_clock_changes(anon: httpx.Client) -> None:
     assert set_clock("2026-11-12T03:00:00Z") == "2026-11-12T03:00:00Z"
-    now = ts(anon.get("/api/clock").json()["now"])
+    now = server_ts(anon.get("/api/clock").json()["now"])
     assert ts("2026-11-12T03:00:00Z") <= now <= ts("2026-11-12T03:00:30Z")
     advanced = ts(advance_clock(90))
     assert advanced >= ts("2026-11-12T03:01:30Z")
-    assert ts(anon.get("/api/clock").json()["now"]) >= advanced
+    assert server_ts(anon.get("/api/clock").json()["now"]) >= advanced
 
 
 # ---------------------------------------------------------------------------
@@ -155,9 +226,9 @@ def test_API_27_me(as_user: AsUser, user_id: str, team_ids: list[str]) -> None:
     u = USERS[user_id]
     assert pick(me, ("id", "name", "role")) == {"id": user_id, "name": u["name"], "role": u["role"]}
     teams = {t["id"]: t["name"] for t in SEED["teams"]}
-    assert sorted(me["teams"], key=lambda t: t["id"]) == [
-        {"id": t, "name": teams[t]} for t in sorted(team_ids)
-    ]
+    assert me["teams"] == [{"id": t, "name": teams[t]} for t in sorted(team_ids, key=lambda t: teams[t])], (
+        "teams sorted by name"
+    )
     assert "email" not in me or me["email"] == u["email"]
 
 
@@ -198,9 +269,9 @@ def test_API_28_team_detail_and_owner_candidates(
 ) -> None:
     detail = get_ok(as_user(reader), f"/api/teams/{team_id}")
     assert detail["id"] == team_id and detail["name"] == name
-    assert sorted(detail["members"], key=lambda m: m["id"]) == [
-        {"id": u, "name": USERS[u]["name"], "role": USERS[u]["role"]} for u in member_ids
-    ]
+    assert detail["members"] == [
+        {"id": u, "name": USERS[u]["name"], "role": USERS[u]["role"]} for u in sorted(member_ids)
+    ], "members sorted by id"
     by_name = {u["name"]: u["id"] for u in SEED["users"]}
     assert detail["owner_candidates"] == [{"id": by_name[n], "name": n} for n in candidate_names], (
         "Admins and Team Members of the team, plus any Admin; never Observers; sorted by name"
@@ -398,6 +469,26 @@ def test_API_32_solved_issues_most_recent_first_with_note(as_user: AsUser) -> No
     }
     assert solved[1]["solved_at"] == "2026-10-28T15:30:00Z" and solved[1]["source"] is None
     assert get_ok(as_user(ADMIN), "/api/teams/team_sales/issues?status=solved") == []
+
+
+def test_API_32b_solved_at_the_same_second_sorts_by_id_ascending(as_user: AsUser) -> None:
+    """contracts.md section 4: solved list is most recently solved first, ties by id ascending. i1 and i3
+    are solved within the same pinned second; i3's write lands ~0.3 s later, so an order taken from
+    sub-second storage (or from insertion order) puts i3 first and fails."""
+    casey = as_user(TM_LEAD)
+    pinned = "2026-11-11T16:00:00Z"
+    set_clock(pinned)
+    r1 = casey.post("/api/teams/team_lead/issues/i1/solve", json={"note": "First"})
+    assert r1.status_code == 200, r1.text
+    set_clock(pinned)
+    time.sleep(0.3)
+    r3 = casey.post("/api/teams/team_lead/issues/i3/solve", json={"note": "Second"})
+    assert r3.status_code == 200, r3.text
+    assert r1.json()["solved_at"] == r3.json()["solved_at"] == pinned, "precondition: the same second"
+
+    solved = get_ok(casey, "/api/teams/team_lead/issues?status=solved")
+    assert [i["id"] for i in solved] == ["i1", "i3", "i6", "i7"]
+    assert [i["solved_at"] for i in solved[:2]] == [pinned, pinned]
 
 
 # ---------------------------------------------------------------------------
@@ -744,7 +835,7 @@ def test_API_41_team_page_values_match_oracle_at(anon: httpx.Client, now: str) -
     report = oracle_report(now)
     with http_client() as admin:
         login(admin, ADMIN)
-        assert ts(get_ok(admin, "/api/clock")["now"]) >= ts(now)
+        assert server_ts(get_ok(admin, "/api/clock")["now"]) >= ts(now)
         for team_id in (LEAD, SALES, OPS):
             expected = report["teams"][team_id]
             sc = get_ok(admin, f"/api/teams/{team_id}/scorecard")
