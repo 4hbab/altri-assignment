@@ -25,8 +25,7 @@ import json
 import sys
 from collections import defaultdict
 from collections.abc import Sequence
-from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from sqlalchemy import Connection
@@ -35,21 +34,10 @@ from . import seed as seed_module
 from .clock import format_ts
 from .config import Settings, get_settings
 from .db import make_engine
-from .domain.rules import (
-    is_overdue,
-    measurable_status,
-    meeting_rating,
-    rock_progress,
-    rock_status,
-    todo_completion,
-)
+from .domain.rules import is_overdue, measurable_status, rock_progress, rock_status
 from .domain.rules import issue_order as order_issues
-from .domain.time import current_week, quarter_of, require_aware, scorecard_weeks, today, week_of
+from .domain.time import current_week, quarter_of, require_aware, scorecard_weeks, today
 from .queries import (
-    IssueRow,
-    MeasurableRow,
-    MeetingRow,
-    TodoRow,
     load_ended_meetings,
     load_issues,
     load_measurables,
@@ -58,9 +46,9 @@ from .queries import (
     load_team_ids,
     load_todos,
 )
+from .summaries import completion_json, meeting_summary
 
 JSONDict = dict[str, Any]
-_ONE_WEEK = timedelta(days=7)
 
 
 def build_report(now: datetime, settings: Settings | None = None) -> JSONDict:
@@ -91,7 +79,7 @@ def compute_report(conn: Connection, now: datetime) -> JSONDict:
 
     team_ids = load_team_ids(conn)
     measurables = _by_team(load_measurables(conn, team_ids))
-    scores = load_scores(conn, team_ids)
+    scores = load_scores(conn, team_ids, weeks)
     todos = _by_team(load_todos(conn, team_ids, now))
     issues = _by_team(load_issues(conn, team_ids, now))
     rocks = _by_team(load_rocks(conn, team_ids, quarter_of(local_today)))
@@ -110,7 +98,7 @@ def compute_report(conn: Connection, now: datetime) -> JSONDict:
                 }
                 for m in team_measurables
             },
-            "todo_completion": {w.isoformat(): _completion(team_todos, w) for w in weeks},
+            "todo_completion": {w.isoformat(): completion_json(team_todos, w) for w in weeks},
             "overdue_todos": sorted(
                 t.id for t in team_todos if is_overdue(t.due_date, t.done_at, local_today)
             ),
@@ -123,7 +111,7 @@ def compute_report(conn: Connection, now: datetime) -> JSONDict:
             },
             "issue_order": [i.id for i in order_issues(i.facts for i in team_issues if i.solved_at is None)],
             "meetings": {
-                mt.id: _meeting_summary(mt, team_measurables, scores, team_issues, team_todos)
+                mt.id: meeting_summary(mt, team_measurables, scores, team_issues, team_todos)
                 for mt in meetings[tid]
             },
         }
@@ -140,51 +128,6 @@ def _by_team[T: _TeamScoped](rows: Sequence[T]) -> defaultdict[str, list[T]]:
     for row in rows:
         grouped[row.team_id].append(row)
     return grouped
-
-
-def _completion(todos: Sequence[TodoRow], week: date) -> JSONDict | None:
-    c = todo_completion((t.facts for t in todos), week)
-    if c is None:
-        return None
-    return {"due": c.due, "done": c.done, "rate_percent": c.rate_percent, "meets_target": c.meets_target}
-
-
-def _rating_json(value: Decimal | None) -> float | None:
-    # JSON has one number type; the README asks for "a number with one decimal". meeting_rating already
-    # quantized half up to one decimal (Decimal("8.3")), so float() only changes the representation.
-    return None if value is None else float(value)
-
-
-def _meeting_summary(
-    mt: MeetingRow,
-    measurables: Sequence[MeasurableRow],
-    scores: dict[tuple[str, date], Decimal],
-    issues: Sequence[IssueRow],
-    todos: Sequence[TodoRow],
-) -> JSONDict:
-    meeting_week = week_of(mt.started_at)
-    reviewed = meeting_week - _ONE_WEEK  # INT-3: the last closed week when the meeting started
-
-    def during(ts: datetime | None) -> bool:
-        return ts is not None and mt.started_at <= ts <= mt.ended_at
-
-    return {
-        "scorecard_week": reviewed.isoformat(),
-        "measurable_status": {
-            m.id: measurable_status(m.goal, scores.get((m.id, reviewed)), reviewed, meeting_week)
-            for m in measurables
-        },
-        "issues_solved": sorted(
-            i.id
-            for i in issues
-            if i.solved_at is not None and (during(i.solved_at) or i.solved_in_meeting_id == mt.id)
-        ),
-        "todos_created": sorted(
-            t.id for t in todos if during(t.created_at) or t.created_in_meeting_id == mt.id
-        ),
-        "attendee_ids": sorted(mt.attendee_ids),
-        "rating": _rating_json(meeting_rating(mt.ratings)),
-    }
 
 
 # ------------------------------------------------------------------------------------------ CLI

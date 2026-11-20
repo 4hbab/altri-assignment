@@ -3,7 +3,8 @@
 The rules report uses these today; the team-page and meeting APIs can reuse them, so a status, rate or order
 is always computed from the same facts by the same function.
 
-Every loader takes `now` and applies the as-of-now reading (INT-2):
+The loaders of timestamped records (To-Dos, Issues, meetings) take an aware `now` and apply the as-of-now
+reading (INT-2):
 - a To-Do or Issue whose `created_at` is after `now` does not exist yet (filtered in SQL);
 - a `done_at` / `solved_at` after `now` has not happened yet, so the fact carries None;
 - a meeting exists in a summary only once `ended_at <= now`.
@@ -161,17 +162,23 @@ def load_measurables(conn: Connection, team_ids: Collection[str]) -> list[Measur
     ]
 
 
-def load_scores(conn: Connection, team_ids: Collection[str]) -> dict[tuple[str, date], Decimal]:
-    """(measurable_id, week_start) -> value, for every measurable of the given teams."""
-    rows = conn.execute(
+def load_scores(
+    conn: Connection, team_ids: Collection[str], weeks: Collection[date] | None = None
+) -> dict[tuple[str, date], Decimal]:
+    """(measurable_id, week_start) -> value for the given teams' measurables; only `weeks` when given."""
+    stmt = (
         select(Score.measurable_id, Score.week_start, Score.value)
         .join(Measurable, Measurable.id == Score.measurable_id)
         .where(Measurable.team_id.in_(sorted(team_ids)))
     )
+    if weeks is not None:
+        stmt = stmt.where(Score.week_start.in_(sorted(weeks)))
+    rows = conn.execute(stmt)
     return {(r.measurable_id, r.week_start): exact(r.value, "score") for r in rows}
 
 
 def load_todos(conn: Connection, team_ids: Collection[str], now: datetime) -> list[TodoRow]:
+    require_aware(now, "now")
     rows = conn.execute(
         select(
             Todo.id, Todo.team_id, Todo.due_date, Todo.done_at, Todo.created_at, Todo.created_in_meeting_id
@@ -193,6 +200,7 @@ def load_todos(conn: Connection, team_ids: Collection[str], now: datetime) -> li
 
 
 def load_issues(conn: Connection, team_ids: Collection[str], now: datetime) -> list[IssueRow]:
+    require_aware(now, "now")
     rows = conn.execute(
         select(
             Issue.id,
@@ -252,6 +260,7 @@ def load_ended_meetings(conn: Connection, team_ids: Collection[str], now: dateti
     Attendance and ratings are kept as stored: the API only accepts them while the meeting runs, so for a
     meeting that ended by `now` they all happened by `now` too.
     """
+    require_aware(now, "now")
     meetings = conn.execute(
         select(Meeting.id, Meeting.team_id, Meeting.started_at, Meeting.ended_at)
         .where(
