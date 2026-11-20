@@ -1,0 +1,48 @@
+[project]
+name = "l10-backend"
+version = "0.1.0"
+description = "Level 10 meeting app: FastAPI backend"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "sqlalchemy>=2.0",
+  "psycopg[binary]>=3.2",
+  "alembic>=1.13",
+  "pydantic>=2.7",
+  "pydantic-settings>=2.3",
+  "itsdangerous>=2.2",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.2",
+  "pytest-timeout>=2.3",
+  "httpx>=0.27",
+  "websockets>=13.0",
+  "ruff>=0.6",
+  "mypy>=1.11",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+timeout = 60
+markers = [
+  "unit: pure domain tests, no services needed",
+  "db: raw-SQL constraint tests against DATABASE_URL",
+  "api: black-box HTTP/WebSocket tests against API_URL (test stack)",
+  "report: rules report built from the database, compared with the oracle",
+  "restart: restarts the API container via RESTART_API_CMD",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
