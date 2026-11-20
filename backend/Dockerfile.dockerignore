@@ -1,0 +1,10 @@
+# Build context is the repo root; send only what backend/Dockerfile copies.
+*
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/alembic.ini
+!backend/alembic/
+!backend/app/
+!seed.json
+**/__pycache__
+**/*.pyc

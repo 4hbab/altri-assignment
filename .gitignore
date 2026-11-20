@@ -37,3 +37,6 @@ playwright/.cache/
 # verify.sh lock
 .verify.lock/
 
+
+# Native (Docker-free) test stack: logs, pidfiles, generated nginx config
+backend/.native/

@@ -1,0 +1,81 @@
+"""FastAPI application factory (contracts.md section 2, "app/main.py").
+
+    uvicorn --factory app.main:create_app
+
+`create_app(settings)` wires the error envelope, the JSON-only-writes (415) middleware, the database and the
+routers. The unauthenticated `/api/__test__/*` routes are mounted only when `settings.app_env == "test"`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Annotated
+
+from fastapi import Depends, FastAPI
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from . import clock
+from .broadcast import NullBroadcaster
+from .config import Settings
+from .db import get_db, make_engine, make_session_factory
+from .errors import JsonOnlyWritesMiddleware, install_error_handlers
+
+API_VERSION = "0.1.0"
+
+
+class HealthOut(BaseModel):
+    status: str
+
+
+class ClockOut(BaseModel):
+    now: str
+
+
+def register_public_routes(app: FastAPI) -> None:
+    @app.get("/api/health", tags=["public"])
+    def health() -> HealthOut:
+        """Liveness only: no database access, so it answers while the database is still starting."""
+        return HealthOut(status="ok")
+
+    @app.get("/api/clock", tags=["public"])
+    def get_clock(db: Annotated[Session, Depends(get_db)]) -> ClockOut:
+        """The server's application clock (INT-4), millisecond precision, so browsers can compute an
+        offset."""
+        return ClockOut(now=clock.format_ts_ms(clock.now(db)))
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings()
+    engine = make_engine(settings)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        yield
+        engine.dispose()
+
+    app = FastAPI(
+        title="Level 10 Meeting API",
+        version=API_VERSION,
+        openapi_url="/openapi.json",
+        docs_url="/docs",
+        redoc_url=None,
+        lifespan=lifespan,
+    )
+    app.state.settings = settings
+    app.state.engine = engine
+    app.state.session_factory = make_session_factory(engine)
+    app.state.broadcaster = NullBroadcaster()
+
+    install_error_handlers(app)
+    app.add_middleware(JsonOnlyWritesMiddleware)
+
+    # Routes are registered on the app itself (FastAPI's include_router adds a lazy wrapper whose routes
+    # are not listed in app.routes, and API-24 inspects app.routes). Feature routers may still be included.
+    register_public_routes(app)
+    if settings.is_test:
+        from . import testing
+
+        testing.register(app)
+    return app

@@ -21,7 +21,7 @@ Requirement IDs refer to `docs/requirements.md`. Case IDs (RT, API, DB, E2E) ref
   | 403 | `forbidden` | The caller can see the team but this action isn't allowed for their role or position (Observer write, non-facilitator advance, non-attendee rating) |
   | 404 | `not_found` | The resource doesn't exist **or** is in a team the caller can't access (INT-8). The body is identical in both cases. |
   | 409 | `conflict` | State conflict (meeting already active, stale advance, rating outside Conclude, already solved) |
-  | 415 | `unsupported_media_type` | A state-changing request (POST/PUT/PATCH/DELETE, with or without a body) without `Content-Type: application/json` |
+  | 415 | `unsupported_media_type` | A state-changing request (POST/PUT/PATCH/DELETE) with a `Content-Type` other than `application/json`, or with a body but no `Content-Type` (INT-14). A bodiless request with no `Content-Type` is accepted. Checked before authentication. |
   | 422 | `validation_error` | Invalid input. `details` is a list of `{field, message}` |
 
   Unmatched routes also return the envelope with `not_found` (a global 404 handler).
@@ -305,7 +305,7 @@ The header is a `banner` landmark and shows the signed-in user's name, `team-swi
 
 ### Timers and CSRF
 - The meeting timer and `data-elapsed-ms` re-render at least 4 times a second, so two browsers agree within 1 s (E2E-21, E2E-30).
-- CSRF defence: the session cookie is `SameSite=Lax`, and every state-changing request must have `Content-Type: application/json` (other types → 415). Same-origin requests need no extra header.
+- CSRF defence: the session cookie is `SameSite=Lax`, and every state-changing request with a body must have `Content-Type: application/json`; any other type → 415, even with an empty body (INT-14). Same-origin requests need no extra header.
 
 ### Test hook (only when built with `NEXT_PUBLIC_APP_ENV=test`)
 `window.__l10Test = { dropRealtime(): void }` closes the open WebSocket as if the network dropped. The client must then reconnect and resnapshot exactly as it would after a real drop (used by E2E-30).

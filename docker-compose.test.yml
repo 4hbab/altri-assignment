@@ -1,0 +1,41 @@
+# Verification stack override (scripts/verify.sh):
+#   docker compose -p l10-verify -f docker-compose.yml -f docker-compose.test.yml up -d --build --wait
+#
+# APP_ENV=test mounts the unauthenticated /api/__test__/* routes, so it is set ONLY here.
+# Host ports (docs/contracts.md section 6): Postgres 5433 (db l10_test), API 8001, web via the proxy 3001.
+name: l10-verify
+
+x-test-backend-env: &test-backend-env
+  APP_ENV: test
+  DATABASE_URL: postgresql://l10:l10@db:5432/l10_test
+  ALLOWED_ORIGINS: http://localhost:3001,http://127.0.0.1:3001
+
+services:
+  db:
+    environment:
+      POSTGRES_DB: l10_test
+    volumes: !override
+      - db-test-data:/var/lib/postgresql/data
+    ports:
+      - "5433:5432"
+
+  seed:
+    environment: *test-backend-env
+
+  api:
+    environment: *test-backend-env
+    ports:
+      - "8001:8000"
+
+  web:
+    build:
+      args:
+        NEXT_PUBLIC_APP_ENV: test
+    image: l10-web:test
+
+  proxy:
+    ports: !override
+      - "3001:80"
+
+volumes:
+  db-test-data:

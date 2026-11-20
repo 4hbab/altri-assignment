@@ -21,6 +21,9 @@ E2E_DIR=e2e
 # Test stack: the normal compose file plus a test override (APP_ENV=test, separate project/ports/volume).
 # The default `docker compose up` stack never has APP_ENV=test, so the /api/__test__/* endpoints don't exist there.
 TEST_COMPOSE_FILE=docker-compose.test.yml
+# No Docker daemon (e.g. a cloud container)? Use the native stack instead, same ports and env:
+#   export STACK_UP_CMD="scripts/native-stack.sh up" STACK_DOWN_CMD="scripts/native-stack.sh down" \
+#          RESTART_API_CMD="scripts/native-stack.sh restart-api"
 STACK_UP_CMD=${STACK_UP_CMD:-"docker compose -p l10-verify -f docker-compose.yml -f $TEST_COMPOSE_FILE up -d --build --wait"}
 STACK_DOWN_CMD=${STACK_DOWN_CMD:-"docker compose -p l10-verify -f docker-compose.yml -f $TEST_COMPOSE_FILE down -v"}
 # Test-stack endpoints, exported to every stage (docs/contracts.md section 6). DB/report tests refuse

@@ -77,7 +77,7 @@ You are picking up a take-home assessment that is fully specified and fully test
 - **Check order:** 401, then team access (404, identical for "other team" and "missing"), then resource-in-team (404), then role/position (403), then input (422), then state (409). So an Observer of another team gets 404, never 403 (INT-8).
 - **Owners (INT-6):** a team's Admin/Team Member members, plus **any Admin**.
 - **Sessions:** server-side (`sessions` table). The `l10_session` cookie is HttpOnly and SameSite=Lax. Sign-out revokes, so a replayed cookie gives 401. Sign-in is a seeded user switcher (`POST /api/session {"user_id"}`).
-- **CSRF:** SameSite=Lax, plus every state-changing request (even bodiless POSTs) must be `Content-Type: application/json`, else 415.
+- **CSRF:** SameSite=Lax, plus any non-JSON `Content-Type` (or a body without one) on a state-changing request → 415; bodiless requests with no type are accepted (INT-14).
 - **Request bodies:** strict (`extra="forbid"`, no coercion). Server-owned fields can never be set by a client.
 - **Real-time:**
   - One WebSocket per team, `WS /api/teams/{t}/ws`, server → client only. All actions go through REST.
