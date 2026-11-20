@@ -1,0 +1,6 @@
+# Also covered by the root .gitignore; kept here so frontend/ stands alone.
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
