@@ -287,11 +287,11 @@ The header is a `banner` landmark and shows the signed-in user's name, `team-swi
 | Scorecard grid | A `table`: one `columnheader` per week named **"{Mon D}"** (e.g. "Aug 17" … "Nov 9"), one `row` per Measurable showing name, owner, goal and unit. In the meeting Scorecard section, the last closed week's column header has `aria-current="date"`. |
 | Dates | Displayed as **"{Mon D}"** (e.g. due "Nov 18"); year and time of day are optional extras. |
 | Connection | `connection-status` is rendered on both the team page and the meeting page. |
-| Score cell editor | Activated by clicking the cell. A textbox labelled **"Score for {Measurable name}, week of {Mon D}"**. Enter saves, Escape cancels. |
+| Score cell editor | Activated by clicking anywhere in the cell except the Make it an Issue button. A textbox labelled **"Score for {Measurable name}, week of {Mon D}"**. Enter saves, Escape cancels. |
 | Make it an Issue | A button in or next to an off-track cell, testid `make-issue-{m}-{week}`, named **"Make it an Issue"** |
-| Create Issue | Textbox **"Issue title"**, select **"Priority"** (options "None", 1–5), button **"Add issue"**. Empty title shows **"Title is required"**. |
+| Create Issue | Textbox **"Issue title"**, select **"Priority"** (options "None", 1–5), button **"Add issue"**. Empty title shows **"Title is required"**. Inputs never truncate (no `maxlength` below the server limit); an over-long title shows a message containing **"200 characters"**. |
 | Issue priority | Per row, a select labelled **"Priority"** (options "None", 1–5) |
-| Solve | Row button **"Solve"** opens a dialog with textbox **"Resolution note"** and button **"Solve issue"**. An empty note shows **"A note is required"**. |
+| Solve | Row button **"Solve"** opens a dialog with textbox **"Resolution note"** and button **"Solve issue"**. An empty note shows **"A note is required"**. An open dialog stays open (with its text) even if a real-time update removes the row; submitting then shows the server's 409 message in `role="alert"` (E2E-14b). |
 | Solved view | Button **"Solved issues"** shows `solved-issues-list`; its rows reuse `issue-row-{id}` and follow the API order (most recently solved first) |
 | Add To-Do | Row button **"Add To-Do"** opens a dialog with textbox **"To-Do title"**, select **"Owner"** (one option per owner candidate, labelled by name), and button **"Create To-Do"** |
 | To-Do done | Checkbox **"Done: {To-Do title}"** |
@@ -301,6 +301,10 @@ The header is a `banner` landmark and shows the signed-in user's name, `team-swi
 | Attendees | `attendee-{userId}` chips; the facilitator's chip contains the word **"Facilitator"** |
 | Meeting | Buttons **"Start meeting"** (`start-meeting`), **"Join meeting"** (`join-meeting`), **"Next section"** (`advance-section`), **"End meeting"** (`end-meeting`). Rating: a select labelled **"Your rating"** (`rating-input`, options 1–10). |
 | Summary | `meeting-summary` contains `summary-scorecard-week`, `summary-measurable-{id}` (`data-status`), `summary-issue-{id}`, `summary-todo` rows, `summary-attendee-{userId}` and `summary-rating`, plus a link **"Back to team"** |
+
+### Timers and CSRF
+- The meeting timer and `data-elapsed-ms` re-render at least 4 times a second, so two browsers agree within 1 s (E2E-21, E2E-30).
+- CSRF defence: the session cookie is `SameSite=Lax`, and every state-changing request must have `Content-Type: application/json` (other types → 415). Same-origin requests need no extra header.
 
 ### Test hook (only when built with `NEXT_PUBLIC_APP_ENV=test`)
 `window.__l10Test = { dropRealtime(): void }` closes the open WebSocket as if the network dropped. The client must then reconnect and resnapshot exactly as it would after a real drop (used by E2E-30).
