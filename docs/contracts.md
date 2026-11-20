@@ -6,7 +6,7 @@ Requirement IDs refer to `docs/requirements.md`. Case IDs (RT, API, DB, E2E) ref
 ## 1. Conventions
 
 - **Ids** are strings. Seed ids are kept (`u1`, `m1`, `t12`). New rows get server-generated ids that are unique and never collide with the seed (e.g. `i_<uuid>`). Clients must not assume a format.
-- **Timestamps** in JSON are ISO 8601 UTC with a `Z` suffix, second precision: `2026-11-11T15:00:00Z`. Exception: `server_now` (in `MeetingState`, `hello`, `time_sync`) and `GET /api/clock` use **millisecond** precision (`2026-11-11T15:00:00.123Z`), so browsers can agree on timers to well under a second. **Dates** are `YYYY-MM-DD` in company time.
+- **Timestamps** in JSON are ISO 8601 UTC with a `Z` suffix, second precision: `2026-11-11T15:00:00Z`. Exception: `server_now` (in `MeetingState`, `hello`, `time_sync`) and `GET /api/clock` use **millisecond** precision (`2026-11-11T15:00:00.123Z`), so browsers can agree on timers to well under a second. The test-only clock endpoints echo `{"now"}` at second precision. Stored record timestamps (`created_at`, `solved_at`, `done_at`, `started_at`, …) are truncated to whole seconds when written, so ordering ties (API-32b) are decided by the documented tie-breaks. **Dates** are `YYYY-MM-DD` in company time.
 - **Scores** are JSON numbers. The backend stores them as `numeric(16,4)`, and they round-trip without float noise (`3.0` → `3.0`, `4.5` → `4.5`). Input must be a finite JSON number (not a string, boolean, `NaN` or `Infinity`), with |value| < 10^12 and at most 4 decimal places, else 422.
 - **Request bodies are strict**: unknown fields → 422 (Pydantic `extra="forbid"`), and no type coercion (`"12"` or `true` for a number → 422). Fields the server owns (`owner_id` on Issue create, `due_date`, `done_at`, `created_at`, `team_id`, `user_id`, `solved_at`) can never be set by a client.
 - **Check order**: authentication (401), then team access (404, identical for "other team" and "doesn't exist"), then the resource inside the team (404), then role and position (403), then input (422), then state (409). So an Observer of another team gets 404, never 403 (INT-8).
@@ -21,6 +21,7 @@ Requirement IDs refer to `docs/requirements.md`. Case IDs (RT, API, DB, E2E) ref
   | 403 | `forbidden` | The caller can see the team but this action isn't allowed for their role or position (Observer write, non-facilitator advance, non-attendee rating) |
   | 404 | `not_found` | The resource doesn't exist **or** is in a team the caller can't access (INT-8). The body is identical in both cases. |
   | 409 | `conflict` | State conflict (meeting already active, stale advance, rating outside Conclude, already solved) |
+  | 415 | `unsupported_media_type` | A state-changing request (POST/PUT/PATCH/DELETE, with or without a body) without `Content-Type: application/json` |
   | 422 | `validation_error` | Invalid input. `details` is a list of `{field, message}` |
 
   Unmatched routes also return the envelope with `not_found` (a global 404 handler).
@@ -116,7 +117,7 @@ def build_report(now: datetime) -> dict    # reads the configured database; READ
 ```
 
 ### `app/seed.py`
-`python -m app.seed` loads `seed.json` idempotently (DB-09) and leaves an existing clock anchor alone (DB-09d). `--anchor-clock` additionally re-anchors the clock to `APP_NOW` without touching data (DB-09e). `--reset` truncates and reloads, and also re-anchors (DB-09c). `docker-compose.yml` runs the seed as a one-shot `seed` service with `--anchor-clock` before `api` starts, so every `docker compose up` starts at `APP_NOW`, while `docker compose restart api` keeps the running clock (API-21b). See INT-4.
+`python -m app.seed` loads `seed.json` idempotently (DB-09) and leaves an existing clock anchor alone (DB-09d). `--anchor-clock` additionally re-anchors the clock to `APP_NOW` without touching data (DB-09e). `--reset` truncates and reloads (including `sessions`, so everyone signs in again), and also re-anchors (DB-09c). `docker-compose.yml` runs the seed as a one-shot `seed` service with `--anchor-clock`, and `api` declares `depends_on: seed: condition: service_completed_successfully`, so every `docker compose up` starts at `APP_NOW`, while `docker compose restart api` keeps the running clock (API-21b). See INT-4.
 
 ### `app/main.py`
 `create_app(settings: Settings | None = None) -> FastAPI`, with `app.config.Settings` (pydantic-settings; fields include `app_env`, `database_url`, `app_now`, `session_secret`, `allowed_origins`). **`app_env` defaults to `"production"`**. Routes under `/api/__test__` are mounted only when `app_env == "test"` (API-24), and `docker-compose.yml` never sets `APP_ENV=test` (PLAT-1a).
@@ -262,7 +263,7 @@ Summary = {"meeting_id","team_id","started_at","ended_at","scorecard_week",
 ### Test-only (mounted only when `APP_ENV=test`)
 | Method and path | Body | Response |
 |---|---|---|
-| `POST /api/__test__/reset` | `{"now"?: ts}` | 204. Reloads the seed and pins the clock to `now` (default `2026-11-11T15:00:00Z`). |
+| `POST /api/__test__/reset` | `{"now"?: ts}` | 204. Reloads the seed (clearing sessions) and pins the clock to `now` (default `2026-11-11T15:00:00Z`). |
 | `POST /api/__test__/clock` | `{"now": ts}` | 200 `{"now"}`, and broadcasts `time_sync` |
 | `POST /api/__test__/clock/advance` | `{"seconds": int >= 0}` | 200 `{"now"}`, and broadcasts `time_sync` |
 

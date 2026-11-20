@@ -614,12 +614,13 @@ def test_RT_19b_no_ratings_is_none() -> None:
     assert meeting_rating(iter([])) is None
 
 
-def test_RT_19c_attendees_who_did_not_rate_are_excluded() -> None:
-    # mt1: five attendees (u1..u5), three ratings. Averaging over attendees would give 24/5 = 4.8.
-    attendees = ["u1", "u2", "u3", "u4", "u5"]
-    ratings = {"u1": 8, "u2": 9, "u3": 7}
-    submitted = (ratings[u] for u in attendees if u in ratings)
-    assert meeting_rating(submitted) == Decimal("8.0")
+def test_RT_19c_mt1_raters_only_average_is_8_0() -> None:
+    # Contract: meeting_rating() takes the submitted ratings only. mt1 has five attendees (u1..u5) and three
+    # ratings (8, 9, 7) -> 8.0; averaging over attendees would give 24/5 = 4.8. That the app passes only
+    # raters' values (excluding the Observer and silent attendees) is proven end to end by API-19
+    # (average_is_half_up_and_excludes_non_raters) and API-20 (mt1 rating 8.0), not here.
+    assert meeting_rating([8, 9, 7]) == Decimal("8.0")
+    assert meeting_rating([8, 9, 7]) != Decimal("4.8")
 
 
 # ================================================================ RULE-8 / SC-3: Make it an Issue title

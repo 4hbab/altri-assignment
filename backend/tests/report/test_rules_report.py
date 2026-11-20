@@ -8,6 +8,7 @@ Types are strict: 8.0 is not 8, and 1 is not True, because the grader reads JSON
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from datetime import date, datetime, timedelta
@@ -248,5 +249,29 @@ def test_REP_01d_cli_reseed_flag_reloads_the_seed_first(run_cli, oracle, assert_
             conn.execute("UPDATE issues SET priority = 1 WHERE id = 'i2'")
         out = run_cli("app.rules_report", "--reseed", app_now=now).stdout
         assert_same(oracle(now), json.loads(out))
+    finally:
+        run_cli("app.seed", "--reset")
+
+
+def test_REP_01e_report_reads_the_live_database_not_seed_json(
+    oracle, oracle_on, seed, assert_same, run_cli, database_url
+) -> None:
+    # A direct change in the database (no reseed) must show up: build_report reads rows, not seed.json.
+    # t29 (due Sun Nov 8) done at 2026-11-09T05:00Z = Nov 8 23:00 local -> week Nov 2 becomes 10/10.
+    changed = copy.deepcopy(seed)
+    [t29] = [t for t in changed["todos"] if t["id"] == "t29"]
+    t29["done_at"] = "2026-11-09T05:00:00Z"
+    try:
+        with psycopg.connect(database_url, autocommit=True) as conn:
+            conn.execute("UPDATE todos SET done_at = '2026-11-09T05:00:00Z' WHERE id = 't29'")
+        report = report_at(SEED_NOW)
+        assert_same(oracle_on(changed, SEED_NOW), report)
+        assert report["teams"]["team_lead"]["todo_completion"]["2026-11-02"] == {
+            "due": 10,
+            "done": 10,
+            "rate_percent": 100,
+            "meets_target": True,
+        }
+        assert oracle(SEED_NOW)["teams"]["team_lead"]["todo_completion"]["2026-11-02"]["done"] == 9
     finally:
         run_cli("app.seed", "--reset")

@@ -11,8 +11,12 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
+import psycopg
 import pytest
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.errors import (
     CheckViolation,
     ForeignKeyViolation,
@@ -303,6 +307,7 @@ def test_DB_07_issue_with_dangling_reference_is_rejected(
         ("attendee", {"user_id": MISSING}),
         ("rating", {"meeting_id": MISSING}),
         ("rating", {"user_id": MISSING}),
+        ("session", {"user_id": MISSING}),
     ],
     ids=lambda v: v if isinstance(v, str) else next(iter(v)),
 )
@@ -605,6 +610,39 @@ def test_DB_09d_plain_seed_rerun_keeps_the_clock_anchor(run_seed, autocommit_con
         run_seed("--reset")
 
 
+DATA_TABLES = [t for t in KEYS_SQL if t != "app_clock"]
+
+
+def full_rows(conn: Any) -> dict[str, list[str]]:
+    """Every column of every data row (not just keys), order-independent."""
+    return {
+        t: sorted(repr(tuple(r)) for r in conn.execute(sql.SQL("SELECT * FROM {}").format(sql.Identifier(t))))
+        for t in DATA_TABLES
+    }
+
+
+def test_DB_09e_anchor_clock_re_anchors_without_touching_data(run_seed, autocommit_conn) -> None:
+    # contracts.md section 2: `--anchor-clock` (what the compose `seed` service runs on every `up`) moves
+    # the clock to APP_NOW and leaves data alone. Dirty rows first, so a hidden reload would show.
+    try:
+        run_seed("--reset")
+        autocommit_conn.execute("UPDATE todos SET done_at = NULL WHERE id = 't28'")
+        autocommit_conn.execute("UPDATE issues SET priority = 1 WHERE id = 'i2'")
+        autocommit_conn.execute("DELETE FROM scores WHERE measurable_id = 'm5' AND week_start = '2026-11-09'")
+        before = full_rows(autocommit_conn)
+
+        run_seed("--anchor-clock", app_now="2026-11-20T12:34:56Z")
+
+        assert _clock_base(autocommit_conn) == utc("2026-11-20T12:34:56Z")
+        assert full_rows(autocommit_conn) == before, "--anchor-clock must not change any data row"
+        # and a plain seed afterwards keeps the new anchor (DB-09d) while --anchor-clock can move it again
+        run_seed("--anchor-clock", app_now=SEED_NOW)
+        assert _clock_base(autocommit_conn) == utc(SEED_NOW)
+        assert full_rows(autocommit_conn) == before
+    finally:
+        run_seed("--reset")
+
+
 # ================================================================ DB-10: cross-team composite FKs
 
 
@@ -814,6 +852,8 @@ COLUMN_TYPES = {
     ("meeting_ratings", "updated_at"): {TIMESTAMPTZ},
     ("app_clock", "base_instant"): {TIMESTAMPTZ},
     ("app_clock", "wall_anchor"): {TIMESTAMPTZ},
+    ("sessions", "created_at"): {TIMESTAMPTZ},
+    ("sessions", "revoked_at"): {TIMESTAMPTZ},
 }
 
 
@@ -836,3 +876,178 @@ def test_DB_19b_seed_timestamps_are_utc_instants(db) -> None:
     row = db.execute("SELECT done_at FROM todos WHERE id = 't11'").fetchone()
     assert row is not None, "seed must be loaded"
     assert row[0] == datetime(2026, 11, 2, 5, 30, tzinfo=UTC)
+
+
+# ================================================================ DB-20: NOT NULL by default (contracts.md 3)
+
+# Every column contracts.md section 3 lists without "null". (kind = Rows builder, column)
+NOT_NULL_COLUMNS: list[tuple[str, str]] = [
+    ("company", "id"),
+    ("company", "name"),
+    ("company", "timezone"),
+    ("team", "id"),
+    ("team", "company_id"),
+    ("team", "name"),
+    ("user", "id"),
+    ("user", "name"),
+    ("user", "email"),
+    ("user", "role"),
+    ("membership", "user_id"),
+    ("membership", "team_id"),
+    ("measurable", "id"),
+    ("measurable", "team_id"),
+    ("measurable", "name"),
+    ("measurable", "owner_id"),
+    ("measurable", "unit"),
+    ("measurable", "goal_type"),
+    ("score", "measurable_id"),
+    ("score", "week_start"),
+    ("score", "value"),
+    ("rock", "id"),
+    ("rock", "team_id"),
+    ("rock", "title"),
+    ("rock", "owner_id"),
+    ("rock", "quarter"),
+    ("rock", "status"),
+    ("milestone", "id"),
+    ("milestone", "rock_id"),
+    ("milestone", "title"),
+    ("milestone", "due_date"),
+    ("milestone", "done"),
+    ("issue", "id"),
+    ("issue", "team_id"),
+    ("issue", "title"),
+    ("issue", "owner_id"),
+    ("issue", "created_at"),
+    ("todo", "id"),
+    ("todo", "team_id"),
+    ("todo", "title"),
+    ("todo", "owner_id"),
+    ("todo", "due_date"),
+    ("todo", "created_at"),
+    ("meeting", "id"),
+    ("meeting", "team_id"),
+    ("meeting", "facilitator_id"),
+    ("meeting", "started_at"),
+    ("meeting", "section"),
+    ("meeting", "section_started_at"),
+    ("attendee", "meeting_id"),
+    ("attendee", "user_id"),
+    ("attendee", "joined_at"),
+    ("rating", "meeting_id"),
+    ("rating", "user_id"),
+    ("rating", "rating"),
+    ("rating", "updated_at"),
+    ("clock", "id"),
+    ("clock", "base_instant"),
+    ("clock", "wall_anchor"),
+    ("session", "id"),
+    ("session", "user_id"),
+    ("session", "created_at"),
+]
+# A control that differs from the NULL row only in that column, and never collides with `world` rows.
+NOT_NULL_BASE: dict[str, dict[str, Any]] = {"membership": {"user_id": "<admin>"}}
+
+
+@pytest.mark.parametrize(("kind", "column"), NOT_NULL_COLUMNS, ids=[f"{k}.{c}" for k, c in NOT_NULL_COLUMNS])
+def test_DB_20_listed_columns_are_not_null(db, rows, world, rejects, kind: str, column: str) -> None:
+    base = {k: (world.admin if v == "<admin>" else v) for k, v in NOT_NULL_BASE.get(kind, {}).items()}
+    insert = getattr(rows, kind)
+    with db.transaction(force_rollback=True):  # passing control, undone so the NULL row cannot collide
+        if kind == "clock":
+            db.execute("DELETE FROM app_clock")
+        insert(**base)
+    if kind == "clock":
+        db.execute("DELETE FROM app_clock")
+    with rejects(NotNullViolation, CheckViolation):
+        insert(**{**base, column: None})
+
+
+def test_DB_20b_nullable_columns_accept_null(rows, world, accepts) -> None:
+    """Positive control: the columns contracts.md marks "null" do take NULL (the builders insert them)."""
+    with accepts():
+        rows.measurable(goal_type="between", goal_value=None, goal_min=Decimal(1), goal_max=Decimal(2))
+        rows.issue(priority=None, solved_at=None, resolution_note=None, solved_in_meeting_id=None)
+        rows.todo(done_at=None, source_issue_id=None, created_in_meeting_id=None)
+        rows.meeting(ended_at=None, team_id=world.team_b)
+        rows.session(revoked_at=None)
+
+
+# ================================================================ DB-21: migrations (contracts.md 3)
+
+CONTRACT_TABLES = {
+    "companies",
+    "teams",
+    "users",
+    "memberships",
+    "measurables",
+    "scores",
+    "rocks",
+    "milestones",
+    "issues",
+    "todos",
+    "meetings",
+    "meeting_attendees",
+    "meeting_ratings",
+    "app_clock",
+    "sessions",
+}
+
+
+def _with_dbname(url: str, dbname: str) -> str:
+    parts = urlsplit(url)
+    return urlunsplit(parts._replace(path="/" + dbname))
+
+
+def _app_schema(url: str) -> tuple[set[str], set[str]]:
+    with psycopg.connect(url, autocommit=True) as conn:
+        tables = {
+            r[0]
+            for r in conn.execute(
+                "SELECT table_name FROM information_schema.tables"
+                " WHERE table_schema = 'public' AND table_type = 'BASE TABLE'"
+            )
+        }
+        types = {
+            r[0]
+            for r in conn.execute(
+                "SELECT t.typname FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace"
+                " WHERE n.nspname = 'public' AND t.typtype IN ('e', 'd')"
+            )
+        }
+    return tables, types
+
+
+@pytest.mark.timeout(600)
+def test_DB_21_migrations_upgrade_downgrade_upgrade_and_no_drift(database_url, run_backend) -> None:
+    base_name = conninfo_to_dict(database_url)["dbname"]
+    scratch = f"{base_name}_migrations"
+    scratch_url = _with_dbname(database_url, scratch)
+    drop = sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(scratch))
+    with psycopg.connect(database_url, autocommit=True) as admin:
+        admin.execute(drop)
+        admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(scratch)))
+    try:
+
+        def alembic(*args: str) -> None:
+            proc = run_backend("alembic", *args, database_url=scratch_url)
+            assert proc.returncode == 0, (
+                f"alembic {' '.join(args)} exited {proc.returncode}\n"
+                f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+            )
+
+        alembic("upgrade", "head")
+        tables, _ = _app_schema(scratch_url)
+        assert tables >= CONTRACT_TABLES, f"missing after upgrade: {sorted(CONTRACT_TABLES - tables)}"
+
+        alembic("downgrade", "base")
+        tables, types = _app_schema(scratch_url)
+        assert tables - {"alembic_version"} == set(), f"left behind by downgrade: {sorted(tables)}"
+        assert types == set(), f"enum/domain types left behind by downgrade: {sorted(types)}"
+
+        alembic("upgrade", "head")
+        assert _app_schema(scratch_url)[0] >= CONTRACT_TABLES
+        alembic("check")  # the models and the migrations agree (no autogenerate drift)
+    finally:
+        with psycopg.connect(database_url, autocommit=True) as admin:
+            admin.execute(drop)

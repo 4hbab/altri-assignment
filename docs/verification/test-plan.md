@@ -127,6 +127,19 @@ These prove every Team page and Meeting page requirement at the API level, not o
 | API-49 | `meeting` messages for every change within 1 s to every attendee; other teams silent | MT-6, AUTH-3 | 🟨 |
 | API-50 | `invalidate` messages for 8 kinds of data change within 1 s, team-scoped; refused writes broadcast nothing | MT-6, AUTH-3 | 🟨 |
 | API-51 | `time_sync` after clock changes; ping/pong | INT-4, MT-5 | 🟨 |
+| API-01b | Observer of another team: every write → 404 identical to a missing team (never 403); team check precedes validation and state | INT-8, AUTH-3 | 🟨 |
+| API-11b | Server-owned fields in request bodies (owner, due date, done_at, created_at, team, id, solved_at, user_id, meeting_id, measurable/week) → 422, nothing written | AUTH-5, IS-3, IS-6, TD-3, MT-8 | 🟨 |
+| API-11 (strict) | Scores: NaN, ±Infinity, ≥1e12, 5 decimals, strings, booleans → 422; To-Do title 201 chars, blank, non-string → 422; no coercion of `done`/`priority`; bounds positive control | AUTH-5, SC-2 | 🟨 |
+| API-11c | Every write as `text/plain` or form-urlencoded → 415 envelope, nothing written; the same as JSON succeeds | AUTH-5 (CSRF) | 🟨 |
+| API-16b..e | Concurrent identical advance (one 200, rest 409), same-user ratings (one row), same-user joins (one attendee), solves (one 200, winner's note kept); never 500 | MT-4, MT-8, IS-5, INT-10 | 🟨 |
+| API-22b | WebSocket with a valid session and no Origin is accepted | MT-6 | 🟨 |
+| API-26b..d | Replayed cookie after sign-out → 401/4401; random or tampered session ids → 401/4401; ms-precision clock and `server_now` | AUTH-1, INT-4 | 🟨 |
+| API-32b | Solved at the same second → id ascending | IS-2 | 🟨 |
+| API-47b | Meeting started at Sun 23:30 CST reviews Nov 2; at Mon 00:00 CST reviews Nov 9; summary statuses match | INT-3, MT-9 | 🟨 |
+| API-49b | In Conclude, a To-Do added and an Issue solved arrive as a `meeting` message within 1 s | MT-6, MT-10 | 🟨 |
+| API-49c | A socket killed without a close frame doesn't block delivery to the others | MT-6 | 🟨 |
+| API-50b | Every `invalidate` and `meeting` message is sent after commit (a GET on receipt sees the change) | MT-6 | 🟨 |
+| PLAT-1a | `docker-compose.yml`: no service sets `APP_ENV=test`; a `seed` service runs `--anchor-clock` and `api` waits for it | PLAT-1, INT-4 | 🟨 |
 
 ### 2c. Sub-cases
 
@@ -142,6 +155,12 @@ Sub-cases (`RT-04b`, `DB-07c`, …) sharpen a parent case. Each is named after i
   - DB-17: email is unique.
   - DB-18: duplicate membership or attendee is rejected.
   - DB-19/19b: column types are timestamptz, date and numeric, and seed timestamps are UTC instants.
+- **More DB cases:**
+  - DB-09e: `--anchor-clock` re-anchors without touching data.
+  - DB-20/20b: every listed column is NOT NULL (62 columns), and the nullable ones accept NULL.
+  - DB-21: Alembic upgrade, downgrade and upgrade again, plus `alembic check` with no drift.
+- **REP-01e:** the report reads the live database, not `seed.json`.
+- **E2E:** 12b (over-long title refused visibly), 14b (concurrent solve conflict shown, first note kept), 25b (same-section sync on the meeting page), 26b (Conclude stays live).
 - **REP:**
   - REP-01b: the CLI prints `build_report(APP_NOW)`.
   - REP-01c: the CLI defaults to the seed's now.
@@ -177,7 +196,7 @@ Sub-cases (`RT-04b`, `DB-07c`, …) sharpen a parent case. Each is named after i
 | PLAT-2 | DB-09, ids asserted throughout |
 | PLAT-3 / INT-4 | RT-01..03, RT-13, API-21, API-21b, API-24, API-42, API-51, REP-01 |
 | PLAT-5 | API-25 |
-| PLAT-6 | DB-01..DB-11 |
+| PLAT-6 | DB-01..DB-21 |
 | AUTH-1 | API-10, API-26, E2E-01 |
 | AUTH-2 | API-09, API-27, API-28, E2E-02 |
 | AUTH-3 | API-01, API-07, API-22, E2E-03 |
@@ -197,7 +216,7 @@ Sub-cases (`RT-04b`, `DB-07c`, …) sharpen a parent case. Each is named after i
 | MT-3 | API-45, E2E-21, E2E-24 |
 | MT-4 | API-17, **E2E-22** |
 | MT-5 | API-21, API-44, FE-01..22, E2E-27 |
-| MT-6 | API-49, API-50, E2E-22, E2E-25, E2E-26 |
+| MT-6 | API-49, API-49b, API-49c, API-50, API-50b, E2E-22, E2E-25, E2E-25b, E2E-26, E2E-26b |
 | MT-7 | API-48, E2E-28..30 |
 | MT-8 / RULE-7 | RT-19, API-19, E2E-31 |
 | MT-9 | RT-23, API-20, API-43, API-46, API-47, E2E-32 |
@@ -216,6 +235,7 @@ Sub-cases (`RT-04b`, `DB-07c`, …) sharpen a parent case. Each is named after i
 | INT-6 | API-08b, API-12, API-28, E2E-15b |
 | INT-7 | RT-18 |
 | INT-8 | API-01, API-01b, API-07 |
+| AUTH-5 (CSRF, strict bodies) | API-11, API-11b, API-11c |
 | INT-9 | API-14 |
 | INT-10 | API-19, API-16c, DB-11 |
 | INT-11 | API-15, API-16, E2E-23 |

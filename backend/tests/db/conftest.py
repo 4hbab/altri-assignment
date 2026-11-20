@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -28,12 +29,40 @@ from typing import Any
 
 import psycopg
 import pytest
+from psycopg.conninfo import conninfo_to_dict
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BACKEND_DIR = REPO_ROOT / "backend"
 SEED_PATH = REPO_ROOT / "seed.json"
 SEED_NOW = "2026-11-11T15:00:00Z"
-DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://l10:l10@localhost:5433/l10_test")
+
+
+def libpq_url(url: str) -> str:
+    """contracts.md section 2: DATABASE_URL is a libpq URL. Accept a SQLAlchemy-style `postgresql+psycopg://`
+    too, by dropping the `+driver` part, so psycopg.connect() and the app see the same database."""
+    return re.sub(r"^(postgres(?:ql)?)\+[A-Za-z0-9_]+://", r"\1://", url)
+
+
+DATABASE_URL = libpq_url(os.environ.get("DATABASE_URL", "postgresql://l10:l10@localhost:5433/l10_test"))
+
+
+def database_name(url: str) -> str:
+    return str(conninfo_to_dict(url).get("dbname") or "")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _refuse_non_test_database() -> None:
+    """These tests insert rows, reseed (`--reset` truncates) and create scratch databases: never let them
+    near a database whose name does not end in `_test`."""
+    name = database_name(DATABASE_URL)
+    if not name.endswith("_test"):
+        pytest.exit(
+            f"refusing to run the DB tests against database {name!r} (DATABASE_URL={DATABASE_URL!r}): "
+            "its name must end in '_test'. Point DATABASE_URL at the test stack, e.g. "
+            "postgresql://l10:l10@localhost:5433/l10_test",
+            returncode=4,
+        )
+
 
 T0 = datetime(2026, 11, 11, 15, 0, 0, tzinfo=UTC)  # fixed instants; never the system clock
 T1 = datetime(2026, 11, 11, 16, 0, 0, tzinfo=UTC)
@@ -98,6 +127,28 @@ class Rows:
         cols = ", ".join(values)
         marks = ", ".join(["%s"] * len(values))
         self.conn.execute(f"INSERT INTO {table} ({cols}) VALUES ({marks})", list(values.values()))
+
+    def company(self, **over: Any) -> str:
+        cid = over.pop("id", self.w.new_id("co"))
+        self._insert("companies", {"id": cid, "name": "DB Test Co 2", "timezone": "America/Chicago", **over})
+        return cid
+
+    def team(self, **over: Any) -> str:
+        tid = over.pop("id", self.w.new_id("team"))
+        self._insert("teams", {"id": tid, "company_id": self.w.company, "name": "DB Team C", **over})
+        return tid
+
+    def clock(self, **over: Any) -> None:
+        """app_clock holds one row (id = 1): callers delete the existing row first."""
+        self._insert("app_clock", {"id": 1, "base_instant": T0, "wall_anchor": T0, **over})
+
+    def session(self, **over: Any) -> str:
+        # 32 hex characters = 128 bits: valid whether the id column is text, bytea or uuid.
+        sid = over.pop("id", uuid.uuid4().hex)
+        self._insert(
+            "sessions", {"id": sid, "user_id": self.w.member, "created_at": T0, "revoked_at": None, **over}
+        )
+        return sid
 
     def user(self, **over: Any) -> str:
         uid = over.pop("id", self.w.new_id("u"))
@@ -303,6 +354,11 @@ def autocommit_conn() -> Iterator[psycopg.Connection[Any]]:
 
 
 @pytest.fixture(scope="session")
+def database_url() -> str:
+    return DATABASE_URL
+
+
+@pytest.fixture(scope="session")
 def seed_data() -> dict[str, Any]:
     return dict(json.loads(SEED_PATH.read_text()))
 
@@ -327,5 +383,24 @@ def run_seed() -> Callable[..., subprocess.CompletedProcess[str]]:
             f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
         )
         return proc
+
+    return _run
+
+
+@pytest.fixture
+def run_backend() -> Callable[..., subprocess.CompletedProcess[str]]:
+    """Run `python -m <args>` in backend/ against an explicit database (DB-21). Does not assert."""
+
+    def _run(*args: str, database_url: str, timeout: int = 180) -> subprocess.CompletedProcess[str]:
+        env = {**os.environ, "DATABASE_URL": database_url, "APP_NOW": SEED_NOW}
+        return subprocess.run(
+            [sys.executable, "-m", *args],
+            cwd=BACKEND_DIR,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
 
     return _run

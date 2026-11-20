@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable
@@ -22,11 +23,19 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from psycopg.conninfo import conninfo_to_dict
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BACKEND_DIR = REPO_ROOT / "backend"
 SEED_NOW = "2026-11-11T15:00:00Z"
-DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://l10:l10@localhost:5433/l10_test")
+
+
+def libpq_url(url: str) -> str:
+    """contracts.md section 2: DATABASE_URL is a libpq URL; drop a SQLAlchemy `+driver` if one was given."""
+    return re.sub(r"^(postgres(?:ql)?)\+[A-Za-z0-9_]+://", r"\1://", url)
+
+
+DATABASE_URL = libpq_url(os.environ.get("DATABASE_URL", "postgresql://l10:l10@localhost:5433/l10_test"))
 FIXTURE_PATH = REPO_ROOT / "tests" / "fixtures" / "expected_rules_report.default.json"
 VERIFY_SH = REPO_ROOT / "scripts" / "verify.sh"
 
@@ -67,6 +76,19 @@ def run_module(module: str, *args: str, app_now: str | None = SEED_NOW) -> subpr
     return proc
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _refuse_non_test_database() -> None:
+    """The report tests reseed with `--reset` (truncate and reload): only ever against a `*_test` database."""
+    name = str(conninfo_to_dict(DATABASE_URL).get("dbname") or "")
+    if not name.endswith("_test"):
+        pytest.exit(
+            f"refusing to run the report tests against database {name!r} (DATABASE_URL={DATABASE_URL!r}): "
+            "its name must end in '_test'. Point DATABASE_URL at the test stack, e.g. "
+            "postgresql://l10:l10@localhost:5433/l10_test",
+            returncode=4,
+        )
+
+
 @pytest.fixture(scope="module")
 def seeded() -> None:
     """A freshly seeded database (what the brief calls 'freshly seeded'). Report tests only read."""
@@ -77,6 +99,16 @@ def seeded() -> None:
 def oracle() -> Callable[[str], dict[str, Any]]:
     def _at(now: str) -> dict[str, Any]:
         return dict(compute(SEED, parse_ts(now)))
+
+    return _at
+
+
+@pytest.fixture(scope="session")
+def oracle_on() -> Callable[[dict[str, Any], str], dict[str, Any]]:
+    """The oracle on a modified copy of the seed (the database was changed directly, REP-01e)."""
+
+    def _at(seed: dict[str, Any], now: str) -> dict[str, Any]:
+        return dict(compute(seed, parse_ts(now)))
 
     return _at
 

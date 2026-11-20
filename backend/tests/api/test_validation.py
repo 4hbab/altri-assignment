@@ -18,8 +18,11 @@ from .helpers import (
     TM_LEAD_2,
     TM_LEAD_3,
     TM_SALES,
+    WRITE_ENDPOINTS,
+    advance,
     assert_between,
     assert_error,
+    error_code,
     expected_issue,
     get_ok,
     is_number,
@@ -284,6 +287,58 @@ def test_API_11b_rating_with_server_owned_field_is_422(as_user: AsUser, extra: d
     r = casey.put(mt_path(LEAD, mt, "/rating"), json={"rating": 3})
     assert r.status_code == 200, r.text
     assert r.json()["ratings"] == [{"user_id": TM_LEAD, "rating": 3}]
+
+
+# ---------------------------------------------------------------------------
+# API-11c: CSRF defence. Every state-changing request must be Content-Type: application/json; any other
+# type is 415 with the error envelope and writes nothing (contracts.md section 5, "Timers and CSRF").
+# ---------------------------------------------------------------------------
+CSRF_IDS = {"t": LEAD, "m": "m3", "w": "2026-11-02", "i": "i1", "td": "t31", "owner": TM_LEAD}
+CSRF_JSON_STATUS = {"make_issue": 201, "issue_create": 201, "issue_add_todo": 201, "meeting_start": 201}
+CSRF_MEETING_SETUP = {  # endpoint -> section the meeting must be in before the call
+    "meeting_join": "scorecard",
+    "meeting_advance": "scorecard",
+    "meeting_rating": "conclude",
+    "meeting_end": "ids",
+}
+assert {e.name for e in WRITE_ENDPOINTS} >= set(CSRF_MEETING_SETUP) | set(CSRF_JSON_STATUS)
+
+
+@pytest.mark.parametrize("endpoint", WRITE_ENDPOINTS, ids=lambda e: e.name)
+def test_API_11c_non_json_content_type_is_415_and_nothing_is_written(as_user: AsUser, endpoint) -> None:
+    casey = as_user(TM_LEAD)  # facilitator and attendee, so the JSON control is allowed
+    caller = casey
+    ids = dict(CSRF_IDS)
+    if endpoint.name in CSRF_MEETING_SETUP:
+        mt = start_meeting(casey)["id"]
+        ids["mt"] = mt
+        section = CSRF_MEETING_SETUP[endpoint.name]
+        if section == "ids":
+            advance(casey, mt, "scorecard")
+        elif section == "conclude":
+            to_conclude(casey, mt)
+        if endpoint.name == "meeting_join":
+            caller = as_user(TM_LEAD_2)  # not yet an attendee, so the JSON join is a real change
+    payload = endpoint.payload(ids)
+    body = "" if payload is None else json.dumps(payload)
+    url = endpoint.url(ids)
+    before = team_snapshot(casey, LEAD, LEAD_MEETING_PATHS)
+
+    for content_type in ("text/plain", "text/plain;charset=UTF-8", "application/x-www-form-urlencoded"):
+        r = caller.request(
+            endpoint.method, url, content=body.encode(), headers={"Content-Type": content_type}
+        )
+        assert r.status_code == 415, f"{endpoint.name} as {content_type}: {r.status_code} {r.text}"
+        error_code(r)  # the standard error envelope (contracts.md section 1)
+        assert team_snapshot(casey, LEAD, LEAD_MEETING_PATHS) == before, content_type
+
+    # positive control: the identical request as application/json is accepted
+    r = caller.request(
+        endpoint.method, url, content=body.encode(), headers={"Content-Type": "application/json"}
+    )
+    expected = CSRF_JSON_STATUS.get(endpoint.name, 200)
+    assert r.status_code == expected, f"{endpoint.name} as application/json: {r.status_code} {r.text}"
+    assert team_snapshot(casey, LEAD, LEAD_MEETING_PATHS) != before, "the JSON control must change state"
 
 
 # ---------------------------------------------------------------------------
