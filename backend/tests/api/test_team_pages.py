@@ -293,9 +293,9 @@ def test_API_29_every_cell_equals_the_oracle(as_user: AsUser, team_id: str, cell
 
 
 def test_API_29_observer_sees_the_same_scorecard(as_user: AsUser) -> None:
-    assert get_ok(as_user(OBS_LEAD), "/api/teams/team_lead/scorecard") == get_ok(
-        as_user(TM_LEAD), "/api/teams/team_lead/scorecard"
-    )
+    observer_view = get_ok(as_user(OBS_LEAD), "/api/teams/team_lead/scorecard")
+    assert observer_view == get_ok(as_user(TM_LEAD), "/api/teams/team_lead/scorecard")
+    assert _check_scorecard(observer_view, LEAD) == 65
 
 
 # ---------------------------------------------------------------------------
@@ -380,9 +380,9 @@ def test_API_31_other_teams_unsolved_issues(as_user: AsUser, team_id: str, ids: 
 
 
 def test_API_31_unknown_status_filter_is_422(as_user: AsUser) -> None:
-    assert_error(
-        as_user(TM_LEAD).get("/api/teams/team_lead/issues?status=everything"), 422, "validation_error"
-    )
+    casey = as_user(TM_LEAD)
+    assert_error(casey.get("/api/teams/team_lead/issues?status=everything"), 422, "validation_error")
+    assert [i["id"] for i in get_ok(casey, "/api/teams/team_lead/issues?status=solved")] == ["i6", "i7"]
 
 
 def test_API_32_solved_issues_most_recent_first_with_note(as_user: AsUser) -> None:

@@ -36,13 +36,15 @@ The app computes the 2.6 values from Postgres. The oracle computes them from `se
 
 - **Fixtures:**
   - Every test layer starts from `seed.json`, loaded by the same idempotent seed script the app uses.
-  - Backend tests run each test in a transaction that is rolled back, against a seeded test database. Concurrency tests (API-03, API-16) need real parallel connections, so they use committed data and reseed afterwards.
+  - Backend API tests are black-box: HTTP and WebSocket against the test stack (`API_URL`), and each test starts with `POST /api/__test__/reset`. Concurrency tests (API-03, API-16) use one client per thread, released together by a barrier.
+  - DB constraint tests use raw SQL against `DATABASE_URL`, inside a transaction that is rolled back.
+  - Report tests reseed with `python -m app.seed --reset` and call `app.rules_report.build_report` directly.
   - E2E resets through the test-only `POST /api/__test__/reset`.
   - Test-only endpoints exist only in the test stack (`docker-compose.test.yml` sets `APP_ENV=test`). The default stack never sets it, so graders running `docker compose up` don't get unauthenticated reset or clock endpoints (API-24).
 - **Clock:**
   - All business logic takes "now" from one injectable clock.
   - Unit tests pass `now` explicitly.
-  - API tests override the clock dependency with a fixed instant, `2026-11-11T15:00:00Z` unless the case says otherwise.
+  - API tests pin the server clock through the test-only endpoints (`reset` pins it to `2026-11-11T15:00:00Z`; `clock` and `clock/advance` move it), so they exercise the same clock path as production.
   - E2E pins the clock on reset and moves it with the test-only `POST /api/__test__/clock/advance`. Both test-only endpoints exist only when `APP_ENV=test` (API-24).
   - In normal runs, the clock starts at `APP_NOW` and moves forward in real time (INT-4), so meeting timers work. The clock anchor is one database row, so restarts and multiple workers agree on "now".
 - **Failure artifact:** E2E-99 produces a Playwright trace, committed under `docs/verification/artifacts/`.

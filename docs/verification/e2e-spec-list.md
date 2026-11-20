@@ -36,7 +36,7 @@ This is the full list of end-to-end specs, written so each one can be implemente
 | `todo-completion` | Last closed week's completion rate widget |
 | `agenda-item-{scorecard|ids|conclude}` | Agenda entries. The current one has `aria-current="step"`. |
 | `section-timer` | Timer text, `mm:ss`. Over time shows `+mm:ss` and `data-over-time="true"`. Also carries `data-elapsed-ms` (server-derived elapsed at last render) so specs can compare timers numerically. |
-| `connection-status` | Real-time connection indicator: `data-state="connected|reconnecting|disconnected"` |
+| `connection-status` | Real-time connection indicator on the team page and the meeting page: `data-state="connected|reconnecting|disconnected"` |
 | `attendee-{userId}` | Attendee chip |
 | `advance-section`, `end-meeting`, `start-meeting` | Facilitator controls |
 | `rating-input`, `meeting-rating` | The user's own rating control; the average display |
@@ -52,7 +52,7 @@ This is the full list of end-to-end specs, written so each one can be implemente
 
 **E2E-02 · Team switcher lists only the user's teams** · P1 · AUTH-2
 - As u2: the switcher lists exactly **Leadership, Sales**.
-- As u1 (Admin): it lists **Leadership, Sales, Operations**.
+- As u1 (Admin): it lists **Leadership, Operations, Sales** (sorted by name, as `GET /api/teams`).
 - As u5: it lists **Leadership** only.
 
 **E2E-03 · Guessed team URL is refused** · P1 · AUTH-3

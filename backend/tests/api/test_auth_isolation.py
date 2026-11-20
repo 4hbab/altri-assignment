@@ -16,6 +16,7 @@ from .helpers import (
     NOWHERE_SUB_IDS,
     OPS,
     SALES,
+    SEED_NOW,
     SESSION_ENDPOINTS,
     SUBRESOURCE_ENDPOINTS,
     TEAM_ENDPOINTS,
@@ -34,6 +35,7 @@ from .helpers import (
     start_meeting,
     team_snapshot,
     to_conclude,
+    ts,
     user_ref,
     ws_expect_close,
     ws_headers,
@@ -95,6 +97,9 @@ def test_API_01_positive_control_own_team_is_readable(as_user: AsUser) -> None:
         if e.method == "GET" and not e.has_subresource:
             r = e.call(sales, {"t": SALES})
             assert r.status_code == 200, f"{e.name}: {r.status_code} {r.text}"
+    assert get_ok(sales, "/api/teams/team_sales")["id"] == SALES
+    assert [m["id"] for m in get_ok(sales, "/api/teams/team_sales/scorecard")["measurables"]] == ["m6"]
+    assert [i["id"] for i in get_ok(sales, "/api/teams/team_sales/issues")] == ["i8"]
 
 
 # ---------------------------------------------------------------------------
@@ -287,6 +292,17 @@ def test_API_10_websocket_without_session_closes_4401(anon: httpx.Client, as_use
 def test_API_10_public_surface_needs_no_session(anon: httpx.Client, path: str) -> None:
     r = anon.get(path)
     assert r.status_code == 200, f"{path}: {r.status_code} {r.text}"
+    if path == "/docs":
+        assert "text/html" in r.headers.get("content-type", "")
+        return
+    body = r.json()
+    expected_shape = {
+        "/api/health": lambda b: b == {"status": "ok"},
+        "/api/users": lambda b: [u["id"] for u in b] == [f"u{k}" for k in range(1, 10)],
+        "/api/clock": lambda b: ts(b["now"]) >= ts(SEED_NOW),
+        "/openapi.json": lambda b: "/api/health" in b["paths"],
+    }[path]
+    assert expected_shape(body), body
 
 
 # ---------------------------------------------------------------------------

@@ -21,6 +21,8 @@ Requirement IDs refer to `docs/requirements.md`. Case IDs (RT, API, DB, E2E) ref
   | 409 | `conflict` | State conflict (meeting already active, stale advance, rating outside Conclude, already solved) |
   | 422 | `validation_error` | Invalid input. `details` is a list of `{field, message}` |
 
+  Unmatched routes also return the envelope with `not_found` (a global 404 handler).
+
 ## 2. Domain functions (pure; unit-tested by RT-*)
 
 Import paths are part of the contract. All functions are pure: no database, no clock. They take `now`, `today` and `tz` as arguments.
@@ -29,6 +31,7 @@ Import paths are part of the contract. All functions are pure: no database, no c
 ```python
 COMPANY_TZ: ZoneInfo                       # ZoneInfo("America/Chicago")
 def local_date(instant: datetime, tz: ZoneInfo = COMPANY_TZ) -> date        # naive datetime -> ValueError
+    # (so do today / week_of / current_week / last_closed_week / scorecard_weeks)
 def today(now: datetime, tz: ZoneInfo = COMPANY_TZ) -> date                  # == local_date(now)
 def week_start_of(d: date) -> date                                           # Monday of d's week
 def week_of(instant: datetime, tz: ZoneInfo = COMPANY_TZ) -> date            # week_start_of(local_date(instant))
@@ -43,7 +46,8 @@ def quarter_of(d: date) -> str                                               # "
 
 ### `app/domain/rounding.py`
 ```python
-def round_half_up(value: Decimal | int | str, places: int = 0) -> Decimal    # float input -> TypeError
+def round_half_up(value: Decimal | int | str, places: int = 0) -> Decimal    # float input -> TypeError;
+    # result is quantized to exactly `places` decimals: round_half_up(8, 1) == Decimal("8.0")
 def percent(numerator: int, denominator: int) -> int                         # half up; denominator <= 0 -> ValueError
 ```
 
@@ -96,7 +100,7 @@ class IssueFacts:
     created_at: datetime
 
 def issue_order(issues: Iterable[IssueFacts]) -> list[IssueFacts]    # 5..1, then None; oldest first; id tie-break
-def meeting_rating(ratings: Iterable[int]) -> Decimal | None           # one decimal, half up; empty -> None
+def meeting_rating(ratings: Iterable[int]) -> Decimal | None           # quantized to one decimal, half up; empty -> None
 def make_issue_title(measurable_name: str, week_start: date) -> str    # "New deals closed, week of Nov 2"
 ```
 
@@ -108,14 +112,14 @@ def build_report(now: datetime) -> dict    # reads the configured database; READ
 ```
 
 ### `app/seed.py`
-`python -m app.seed` loads `seed.json` idempotently (DB-09). `--reset` truncates and reloads, and also resets the clock anchor to `APP_NOW`.
+`python -m app.seed` loads `seed.json` idempotently (DB-09) and leaves an existing clock anchor alone (DB-09d). `--reset` truncates and reloads, and also resets the clock anchor to `APP_NOW` (DB-09c).
 
 ### `app/main.py`
 `create_app(settings: Settings | None = None) -> FastAPI`, with `app.config.Settings` (pydantic-settings; fields include `app_env`, `database_url`, `app_now`, `session_secret`, `allowed_origins`). Routes under `/api/__test__` are mounted only when `app_env == "test"` (API-24).
 
 ## 3. Database schema (names used by the DB-* tests)
 
-Table and column names are fixed. Constraint names are free. Columns not listed are allowed.
+Table and column names are fixed. Constraint names are free. Columns not listed are allowed, but must be nullable or have a server default (the DB-* tests insert only the listed columns).
 
 | Table | Columns (constraints) |
 |---|---|
@@ -144,18 +148,18 @@ All routes are under `/api` and need a session unless marked *public*. `{t}` is 
 | `GET /api/health` *public* | | `{"status":"ok"}` |
 | `GET /api/clock` *public* | | `{"now": ts}` (server clock, INT-4) |
 | `GET /api/users` *public* (user switcher) | | `[{"id","name","role"}]` sorted by id |
-| `POST /api/session` *public* | `{"user_id"}` | 200 `User`, and sets an HttpOnly, SameSite=Lax cookie `l10_session`. Unknown user → 422 |
+| `POST /api/session` *public* | `{"user_id"}` | 200 `{"id","name","role"}`, and sets an HttpOnly, SameSite=Lax cookie `l10_session`. Unknown user → 422, no cookie |
 | `DELETE /api/session` | | 204, cookie cleared |
-| `GET /api/me` | | `{"id","name","role","teams":[{"id","name"}]}` |
+| `GET /api/me` | | `{"id","name","role","teams":[{"id","name"}]}` (teams sorted by name) |
 | `GET /api/teams` | | `[{"id","name"}]` the caller can access, sorted by name (AUTH-2) |
-| `GET /api/teams/{t}` | | `{"id","name","members":[{"id","name","role"}],"owner_candidates":[{"id","name"}]}`. `owner_candidates` follows INT-6 and is sorted by name. |
+| `GET /api/teams/{t}` | | `{"id","name","members":[{"id","name","role"}],"owner_candidates":[{"id","name"}]}`. `members` is sorted by id; `owner_candidates` follows INT-6 and is sorted by name. |
 
 ### Scorecard (SC)
 | Method and path | Body | Response |
 |---|---|---|
 | `GET /api/teams/{t}/scorecard` | | `Scorecard` |
 | `PUT /api/teams/{t}/measurables/{m}/scores/{week}` | `{"value": number \| null}` | 200 `Cell`. `null` clears the score. The week must be a Monday within the 13-week window, else 422. |
-| `POST /api/teams/{t}/measurables/{m}/scores/{week}/issue` | | **201** `Issue` (created) or **200** `Issue` (existing unsolved one). The cell must be off_track, else 422 (API-06). |
+| `POST /api/teams/{t}/measurables/{m}/scores/{week}/issue` | | **201** `Issue` (created) or **200** `Issue` (existing unsolved one). The week must be a Monday within the 13-week window and the cell must be off_track, else 422 (API-06). |
 
 ```
 Scorecard = {"weeks": [date x13 ascending], "current_week": date, "last_closed_week": date,
@@ -207,7 +211,7 @@ Rock = {"id","title","owner":{"id","name"},"quarter","status": RockStatus,"progr
 | `GET /api/teams/{t}/meetings/active` | | `{"meeting": MeetingState \| null}` |
 | `POST /api/teams/{t}/meetings` | | 201 `MeetingState`. The caller is facilitator and first attendee. If one is already active: 409 with `details: {"meeting_id"}`. Observer → 403. |
 | `POST /api/teams/{t}/meetings/{mt}/join` | | 200 `MeetingState`. Idempotent; Observers allowed. Ended meeting → 409. |
-| `POST /api/teams/{t}/meetings/{mt}/advance` | `{"from_section"}` | 200 `MeetingState`. Only the facilitator (else 403). `from_section` ≠ current → 409 (stale or replayed; API-23). From `conclude` → 409. |
+| `POST /api/teams/{t}/meetings/{mt}/advance` | `{"from_section"}` | 200 `MeetingState`. Only the facilitator (else 403). `from_section` not a section name → 422; ≠ current → 409 (stale or replayed; API-23). From `conclude` → 409. |
 | `PUT /api/teams/{t}/meetings/{mt}/rating` | `{"rating": 1..10}` | 200 `MeetingState`. Only attending Admins or Team Members (else 403). Only in Conclude, and only while active (else 409). |
 | `POST /api/teams/{t}/meetings/{mt}/end` | | 200 `Summary`. Only the facilitator (else 403). Already ended → 409. |
 | `GET /api/teams/{t}/meetings/{mt}` | | `MeetingState` (active or ended) |
@@ -217,7 +221,8 @@ Rock = {"id","title","owner":{"id","name"},"quarter","status": RockStatus,"progr
 MeetingState = {"id","team_id","status": "active"|"ended","facilitator":{"id","name"},
   "started_at": ts,"ended_at": ts|null,"section": "scorecard"|"ids"|"conclude",
   "section_started_at": ts,"section_limit_seconds": int,"section_elapsed_seconds": int (>= 0),
-  "over_time": bool,"server_now": ts,
+  "over_time": bool,                              # section_elapsed_seconds > section_limit_seconds (equal is not over)
+  "server_now": ts,
   "agenda":[{"section":"scorecard","title":"Scorecard","minutes":5},
             {"section":"ids","title":"IDS","minutes":60},
             {"section":"conclude","title":"Conclude","minutes":10}],
@@ -231,14 +236,14 @@ Summary = {"meeting_id","team_id","started_at","ended_at","scorecard_week",
   "issues_solved":[issue_id],"todos_created":[todo_id],"attendee_ids":[user_id],  # sorted as plain strings
   "rating": number|null,
   "measurables":[{"id","name","status"}],"issues":[{"id","title"}],
-  "todos":[{"id","title","owner":{"id","name"}}],"attendees":[{"id","name"}]}
+  "todos":[{"id","title","owner":{"id","name"}}],"attendees":[{"id","name"}]}   # object lists sorted by id
 ```
 
 ### Real-time: `WS /api/teams/{t}/ws`
 - **Handshake:**
   - The `l10_session` cookie is required. Without it the socket is closed with **4401**.
   - The team must be accessible. Otherwise it closes with **4404**.
-  - An `Origin` that is present but not in `allowed_origins` closes with **4403**.
+  - An `Origin` that is present but not in `allowed_origins` (exact match, no prefix matching) closes with **4403**. A missing `Origin` is accepted: browsers always send it, so cross-site WebSocket hijacking needs a present, foreign Origin; a non-browser client has to hold a valid session cookie anyway.
 - **Server → client:**
   - `{"type":"hello","server_now","meeting": MeetingState|null}` immediately on connect. This is the snapshot.
   - `{"type":"meeting","meeting": MeetingState}` after every committed meeting change.
@@ -263,29 +268,33 @@ Summary = {"meeting_id","team_id","started_at","ended_at","scorecard_week",
 | `/teams/[teamId]/meeting` | Meeting page |
 | No access or unknown team | Page with heading **"Team not found"** and no team data |
 
-The header shows the signed-in user's name, `team-switcher` (a native `<select>` labelled **"Team"**, one option per accessible team) and a **"Sign out"** button. The browser calls the API on the same origin (`/api/*` is proxied to FastAPI).
+The header is a `banner` landmark and shows the signed-in user's name, `team-switcher` (a native `<select>` labelled **"Team"**, one option per accessible team) and a **"Sign out"** button. The browser calls the API on the same origin (`/api/*` is proxied to FastAPI).
 
 ### Accessible names (used by E2E-*; the `data-testid` list is in `docs/verification/e2e-spec-list.md`)
 | Control | Accessible name / text |
 |---|---|
+| Scorecard grid | A `table`: one `columnheader` per week named **"{Mon D}"** (e.g. "Aug 17" … "Nov 9"), one `row` per Measurable showing name, owner, goal and unit. In the meeting Scorecard section, the last closed week's column header has `aria-current="date"`. |
+| Dates | Displayed as **"{Mon D}"** (e.g. due "Nov 18"); year and time of day are optional extras. |
+| Connection | `connection-status` is rendered on both the team page and the meeting page. |
 | Score cell editor | Activated by clicking the cell. A textbox labelled **"Score for {Measurable name}, week of {Mon D}"**. Enter saves, Escape cancels. |
 | Make it an Issue | A button in or next to an off-track cell, testid `make-issue-{m}-{week}`, named **"Make it an Issue"** |
 | Create Issue | Textbox **"Issue title"**, select **"Priority"** (options "None", 1–5), button **"Add issue"**. Empty title shows **"Title is required"**. |
 | Issue priority | Per row, a select labelled **"Priority"** (options "None", 1–5) |
 | Solve | Row button **"Solve"** opens a dialog with textbox **"Resolution note"** and button **"Solve issue"**. An empty note shows **"A note is required"**. |
-| Solved view | Button **"Solved issues"** shows `solved-issues-list` |
+| Solved view | Button **"Solved issues"** shows `solved-issues-list`; its rows reuse `issue-row-{id}` and follow the API order (most recently solved first) |
 | Add To-Do | Row button **"Add To-Do"** opens a dialog with textbox **"To-Do title"**, select **"Owner"** (one option per owner candidate, labelled by name), and button **"Create To-Do"** |
 | To-Do done | Checkbox **"Done: {To-Do title}"** |
 | Overdue | Text **"Overdue"** in the row, testid `overdue-badge` |
 | Completion widget | `todo-completion` shows **"{n}%"** with `data-meets-target="true\|false"`, or **"No To-Dos due"** |
 | Rock | `rock-row-{id}` shows status text (**"On track" / "Off track" / "Complete"**, with `data-status`) and **"{n}%"**. Button **"Show milestones"** expands to `milestone-{id}` rows. |
+| Attendees | `attendee-{userId}` chips; the facilitator's chip contains the word **"Facilitator"** |
 | Meeting | Buttons **"Start meeting"** (`start-meeting`), **"Join meeting"** (`join-meeting`), **"Next section"** (`advance-section`), **"End meeting"** (`end-meeting`). Rating: a select labelled **"Your rating"** (`rating-input`, options 1–10). |
 | Summary | `meeting-summary` contains `summary-scorecard-week`, `summary-measurable-{id}` (`data-status`), `summary-issue-{id}`, `summary-todo` rows, `summary-attendee-{userId}` and `summary-rating`, plus a link **"Back to team"** |
 
 ### Test hook (only when built with `NEXT_PUBLIC_APP_ENV=test`)
 `window.__l10Test = { dropRealtime(): void }` closes the open WebSocket as if the network dropped. The client must then reconnect and resnapshot exactly as it would after a real drop (used by E2E-30).
 
-### Unit-tested helpers (`frontend/src/lib/`, Vitest)
+### Unit-tested helpers (`frontend/src/lib/`, Vitest; must run in the default `forks` pool, because FE-27/FE-30 change `process.env.TZ` at runtime)
 ```ts
 // timer.ts
 export function formatSectionTimer(elapsedSeconds: number, limitSeconds: number): { text: string; overTime: boolean }

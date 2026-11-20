@@ -548,12 +548,14 @@ def ws_headers(client: httpx.Client | None, origin: str | None = WEB_ORIGIN) -> 
 
 def ws_connect(team_id: str, headers: dict[str, str]) -> ClientConnection:
     try:
-        return connect(ws_url(team_id), additional_headers=headers, open_timeout=5, close_timeout=2)
+        conn = connect(ws_url(team_id), additional_headers=headers, open_timeout=5, close_timeout=2)
     except InvalidStatus as exc:
         pytest.fail(
             f"WS handshake answered HTTP {exc.response.status_code}; the contract requires an accepted "
             "socket closed with a 44xx code"
         )
+    # Enter the context so websockets>=17.1 treats this as managed use; the caller (or SocketPool) closes it.
+    return conn.__enter__()
 
 
 def ws_recv_json(ws: ClientConnection, timeout: float) -> dict[str, Any]:
