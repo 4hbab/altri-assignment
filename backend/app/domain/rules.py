@@ -14,7 +14,7 @@ from typing import Literal, get_args
 from zoneinfo import ZoneInfo
 
 from app.domain.rounding import percent, round_ratio_half_up
-from app.domain.time import COMPANY_TZ, local_date
+from app.domain.time import COMPANY_TZ, local_date, require_aware, require_date
 
 Status = Literal["on_track", "off_track", "pending"]
 RockStatus = Literal["on_track", "off_track", "complete"]
@@ -39,12 +39,8 @@ def _exact_number(name: str, value: object) -> Decimal:
     return number
 
 
-def _require_aware(name: str, instant: datetime) -> None:
-    if instant.tzinfo is None or instant.utcoffset() is None:
-        raise ValueError(f"{name} must be timezone-aware")
-
-
 def _require_monday(name: str, d: date) -> None:
+    require_date(d, name)
     if d.weekday() != 0:
         raise ValueError(f"{name} must be a Monday, got {d.isoformat()}")
 
@@ -189,7 +185,7 @@ class IssueFacts:
 
 
 def _issue_sort_key(issue: IssueFacts) -> tuple[bool, int, datetime, str]:
-    _require_aware("created_at", issue.created_at)
+    require_aware(issue.created_at, "created_at")
     priority = issue.priority
     if priority is not None and (isinstance(priority, bool) or not 1 <= priority <= 5):
         raise ValueError(f"priority must be 1..5 or None, got {priority!r}")

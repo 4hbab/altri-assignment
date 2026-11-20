@@ -52,7 +52,10 @@ def round_ratio_half_up(numerator: int, denominator: int, places: int = 0) -> De
     # floor(scaled / denominator + 1/2) in integers: a tie rounds up (away from zero).
     magnitude = (2 * scaled + denominator) // (2 * denominator)
     signed = -magnitude if numerator < 0 else magnitude
-    return round_half_up(Decimal(signed).scaleb(-places), places)
+    # Build signed * 10**-places from its digits: exact at any size (scaleb would round to the
+    # context's 28 significant digits).
+    digits = tuple(int(c) for c in str(abs(signed)))
+    return round_half_up(Decimal((1 if signed < 0 else 0, digits, -places)), places)
 
 
 def percent(numerator: int, denominator: int) -> int:

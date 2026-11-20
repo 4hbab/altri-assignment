@@ -16,22 +16,24 @@ COMPANY_TZ: ZoneInfo = ZoneInfo("America/Chicago")
 _ONE_WEEK = timedelta(days=7)
 
 
-def _require_aware(instant: datetime) -> None:
+def require_aware(instant: datetime, name: str = "instant") -> None:
+    """A timezone-aware datetime, else TypeError (not a datetime) or ValueError (naive)."""
     if not isinstance(instant, datetime):
-        raise TypeError(f"expected a datetime, got {type(instant).__name__}")
+        raise TypeError(f"{name}: expected a datetime, got {type(instant).__name__}")
     if instant.tzinfo is None or instant.utcoffset() is None:
-        raise ValueError("naive datetime: an instant must carry a timezone")
+        raise ValueError(f"{name}: naive datetime; an instant must carry a timezone")
 
 
-def _require_date(d: date) -> None:
-    # datetime is a subclass of date; accepting one here would silently drop its time and zone.
+def require_date(d: date, name: str = "date") -> None:
+    """A plain date, else TypeError. datetime is a subclass of date; accepting one here would
+    silently drop its time and zone."""
     if not isinstance(d, date) or isinstance(d, datetime):
-        raise TypeError(f"expected a date, got {type(d).__name__}")
+        raise TypeError(f"{name}: expected a date, got {type(d).__name__}")
 
 
 def local_date(instant: datetime, tz: ZoneInfo = COMPANY_TZ) -> date:
     """The calendar date of `instant` in `tz`."""
-    _require_aware(instant)
+    require_aware(instant)
     return instant.astimezone(tz).date()
 
 
@@ -42,7 +44,7 @@ def today(now: datetime, tz: ZoneInfo = COMPANY_TZ) -> date:
 
 def week_start_of(d: date) -> date:
     """The Monday of the week containing `d`."""
-    _require_date(d)
+    require_date(d)
     return d - timedelta(days=d.weekday())
 
 
@@ -62,7 +64,7 @@ def week_bounds(week_start: date, tz: ZoneInfo = COMPANY_TZ) -> tuple[datetime, 
 
     The span is 168 hours except across a DST change (169 in the week it ends, 167 when it starts).
     """
-    _require_date(week_start)
+    require_date(week_start)
     if week_start.weekday() != 0:
         raise ValueError(f"week_start must be a Monday, got {week_start.isoformat()}")
     return _local_midnight_utc(week_start, tz), _local_midnight_utc(week_start + _ONE_WEEK, tz)
@@ -90,5 +92,5 @@ def scorecard_weeks(now: datetime, tz: ZoneInfo = COMPANY_TZ, count: int = 13) -
 
 def quarter_of(d: date) -> str:
     """Calendar quarter label, e.g. "2026-Q4"."""
-    _require_date(d)
+    require_date(d)
     return f"{d.year}-Q{(d.month - 1) // 3 + 1}"

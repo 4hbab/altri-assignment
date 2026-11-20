@@ -229,7 +229,8 @@ def todos(due: int, done: int, week: date = WEEK) -> list[TodoFacts]:
 def test_RT_07_exactly_90_percent_meets_target() -> None:
     result = todo_completion(todos(10, 9), WEEK)
     assert result == Completion(due=10, done=9, rate_percent=90, meets_target=True)
-    assert type(result.rate_percent) is int and type(result.meets_target) is bool  # type: ignore[union-attr]
+    assert result is not None
+    assert type(result.rate_percent) is int and type(result.meets_target) is bool
 
 
 @pytest.mark.parametrize(
