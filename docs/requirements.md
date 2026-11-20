@@ -1,0 +1,172 @@
+# Requirements
+
+This is the source of truth for **what** to build. It is distilled from the assessment brief (`assessment-brief.docx`, which is not in this repo), the starter `README.md` (report format), and `seed.json`.
+Every requirement has an ID. Tests, commits and reviews refer to these IDs. `docs/verification/test-plan.md` maps each ID to the tests that prove it.
+Where the brief is silent or ambiguous, we make a call and record it as an **INT-*** interpretation below. Interpretations are listed in the final README as assumptions.
+
+## 1. Domain in one paragraph
+
+This is a Ninety (EOS edition) style tool for a leadership team's weekly loop: **Measure → Commit → Resolve**.
+- **Measurables** are weekly numbers with a goal. Each has one **Score** per week, and the grid of them is the **Scorecard**.
+- An off-track Score becomes an **Issue** through "Make it an Issue". Issues have priority 1–5.
+- Solving an Issue produces **To-Dos**, which are due 7 days later and count toward the weekly completion rate.
+- **Rocks** are quarterly goals with **Milestones**. They are seeded and read-only.
+- The **Level 10 Meeting** runs Scorecard (5 min), then IDS (Identify, Discuss, Solve; 60 min), then Conclude (10 min), and ends with a rating and a summary.
+
+Each user has one company-wide role (Admin, Team Member or Observer) and belongs to one or more teams. The team is the boundary for all data.
+
+## 2. Time model (applies everywhere)
+
+| Concept | Definition |
+|---|---|
+| now | `APP_NOW` env (ISO 8601 UTC), default `2026-11-11T15:00:00Z`. Never read the system clock in business logic. |
+| company TZ | `America/Chicago`. **DST ends 2026-11-01**: Monday 00:00 local is 05:00Z before and 06:00Z after. Never use a fixed offset. |
+| today | Date of `now` in company TZ (default 2026-11-11). |
+| week | Monday 00:00:00 to Sunday 23:59:59 local, named by its Monday (`week_start`). |
+| current week / last closed week | Week containing today (default Nov 9) / the full week before it (default Nov 2). |
+| 13-week window | 12 weeks before the current week, plus the current week (default Aug 17 to Nov 9). |
+| quarter | Calendar quarter of today (default 2026-Q4). |
+| due dates | Calendar dates in company TZ (no time). |
+| storage | All timestamps stored in UTC (`timestamptz`). |
+| rounding | Half up: 12.5% → 13, 8.25 → 8.3. Use `Decimal` with `ROUND_HALF_UP`. Python `round()` is banker's rounding and is wrong here. |
+
+## 3. Requirements
+
+### Platform (PLAT)
+| ID | Requirement |
+|---|---|
+| PLAT-1 | `docker compose up` starts the whole stack (Postgres, FastAPI, Next.js) with seed data loaded. |
+| PLAT-2 | The seed script loads `seed.json`, is safe to rerun, and keeps the seed ids (`u1`, `m1`, `t12`, …). |
+| PLAT-3 | One injectable clock reads `APP_NOW` with the default above. Tests use a fixed clock. |
+| PLAT-4 | Timestamps are stored in UTC. |
+| PLAT-5 | A documented REST API (OpenAPI) serves everything in the Team and Meeting page requirements. |
+| PLAT-6 | Postgres schema is managed by migrations. **Database constraints reject invalid data**: FKs, enums, priority 1–5, rating 1–10, `week_start` is a Monday, solved ⇔ note present, one score per (measurable, week), **one unsolved Issue per (measurable, week)**, **one active meeting per team**. |
+| PLAT-7 | Stack: Next.js + TypeScript + shadcn/ui + Tailwind; FastAPI; Postgres. |
+
+### Identity and authorization (AUTH)
+| ID | Requirement |
+|---|---|
+| AUTH-1 | Sign in through a seeded user switcher or a simple login (no sign-up). |
+| AUTH-2 | The header team switcher lists the user's teams. Admins see every team. |
+| AUTH-3 | A team the user can't access returns an error, **even by guessed id**. This includes sub-resource ids (issue, to-do, measurable, meeting) and the real-time channel. |
+| AUTH-4 | Role rules are enforced **on the server**. **Admin**: everything, in every team. **Team Member**: read and write in own teams; start, facilitate and rate meetings; can own items. **Observer**: read own teams and join meetings; cannot write, facilitate, rate, or own anything. |
+| AUTH-5 | All inputs are validated at the API (types, lengths, enums, ranges, and ids that belong to the team). |
+
+### Team page: Scorecard (SC)
+| ID | Requirement |
+|---|---|
+| SC-1 | Grid of Measurables × 13 weeks (including the current week). Each cell shows the score and status (on track / off track / pending). Names, owners, goals and units come from the seed. |
+| SC-2 | Edit a score inline. Last save wins (lost-update protection is a bonus). |
+| SC-3 | **Make it an Issue** on an off-track cell creates an Issue titled `"<Measurable name>, week of <Mon D>"` (seed format, e.g. `New deals closed, week of Nov 2`), owned by the clicking user and linked to (measurable, week). If an unsolved linked Issue already exists, it is returned instead. This must hold under concurrent clicks (RULE-8). |
+
+### Team page: Issues (IS)
+| ID | Requirement |
+|---|---|
+| IS-1 | Unsolved Issues in Issue order (RULE-6), showing title, owner, priority, created time, and source Measurable and week. |
+| IS-2 | Solved Issues can be viewed separately, with solved time and note. |
+| IS-3 | Create: title is required, priority is optional, and the owner is the creator. |
+| IS-4 | Set priority (1–5, or clear it). |
+| IS-5 | Solve with a required note. |
+| IS-6 | Add a To-Do from an Issue: title, owner chosen from the team's Admins and Team Members (INT-6), due today + 7 days, linked to the Issue. This must also work on a just-solved Issue (seed: t20 was created after i7 was solved). |
+
+### Team page: To-Dos (TD) and Rocks (RK)
+| ID | Requirement |
+|---|---|
+| TD-1 | Show title, owner, due date, done time and source Issue. Overdue To-Dos are flagged (RULE-3). |
+| TD-2 | Show the last closed week's completion rate (RULE-2). |
+| TD-3 | Mark done, or undo. |
+| RK-1 | Current quarter's Rocks with owner, status (RULE-4) and progress (RULE-5). Each Rock expands to list its Milestones (due date, done or not). Read-only. |
+
+### Meeting page (MT)
+| ID | Requirement |
+|---|---|
+| MT-1 | Layout: agenda (Scorecard 5 min, IDS 60 min, Conclude 10 min), section timer, attendees. |
+| MT-2 | An Admin or Team Member starts the meeting and becomes the facilitator. **One active meeting per team.** |
+| MT-3 | Anyone who can read the team can join, including Observers. |
+| MT-4 | Only the facilitator advances or ends the meeting, at any time. No facilitator handoff. |
+| MT-5 | The **server owns the timer**. An overrun section shows as over time and does **not** auto-advance. |
+| MT-6 | Every attendee sees the same section and timer. Changes (section, attendees, ratings, scores, Issues, To-Dos) reach all attendees within about 1 second. |
+| MT-7 | Late joins, refreshes and reconnects (facilitator included) get the current state. |
+| MT-8 | In Conclude, each attending Admin or Team Member rates 1–10 and can change the rating until the meeting ends. |
+| MT-9 | When the meeting ends, attendees see the summary: Measurable statuses for the last closed week, Issues solved and To-Dos created during the meeting, attendees, and rating (RULE-7). The API returns any ended meeting's summary, including the 2 seeded ones. Past summaries must stay unchanged after later edits (only needs describing; see DOC-2). |
+| MT-10 | Scorecard and IDS reuse the Team page sections with all their actions. Conclude shows the meeting's new To-Dos and the ratings. |
+
+### Business rules (RULE). These have exact answers and are checked against an answer key.
+| ID | Rule | Edge cases |
+|---|---|---|
+| RULE-1 | Measurable status: compare the score with the goal (`at_least`, `at_most`, `between` [min, max], `exactly`). | Boundaries are on track. A closed week with no score is off track. The current week with no score is pending. The current week *with* a score is evaluated. |
+| RULE-2 | To-Do completion for week W = (due in W and done by the end of W) ÷ (due in W). Target is 90%. | Exactly 90% meets the target (compare the exact ratio). Done after the due week counts as not done. Zero due → `null`. The "end of W" is a local-time boundary (DST!). |
+| RULE-3 | Overdue: not done and due date < today. | Due today is not overdue. |
+| RULE-4 | Rock status: `complete` if seeded complete; `off_track` if seeded off-track or any unfinished Milestone is past due; otherwise `on_track`. | A Milestone due today is not past due. No Milestones → seeded status only. |
+| RULE-5 | Rock progress = done Milestones ÷ all Milestones, as a whole percent, half up. | No Milestones → 0%, or 100% if complete. |
+| RULE-6 | Issue order: priority 5 → 1, then oldest first. | No priority comes last. Ties → id (INT-7). |
+| RULE-7 | Meeting rating = average of submitted ratings, one decimal, half up. | Non-raters are excluded. No ratings → `null`. |
+| RULE-8 | Make it an Issue never creates a duplicate unsolved Issue for a (measurable, week). | Two simultaneous clicks → one Issue. A solved linked Issue does not block a new one. |
+
+### Rules report (REP)
+| ID | Requirement |
+|---|---|
+| REP-1 | One documented command prints the README-format JSON for the current `APP_NOW` on a freshly seeded database. Every value is computed from data, because it will be run at other dates. It includes every team; every Measurable × the 13 weeks; every week in `todo_completion` (`null` if nothing is due); id lists sorted as plain strings except `issue_order`; ended meetings only. |
+| REP-2 | Its output is committed as `rules_report.json`. |
+
+### Tests (TEST)
+| ID | Requirement |
+|---|---|
+| TEST-1 | Rule tests: every RULE, with at least one boundary case each. |
+| TEST-2 | API tests: a Team Member reading another team is refused; an Observer write is refused; concurrent Make it an Issue returns one Issue. |
+| TEST-3 | End-to-end: one Playwright test with two browsers, where the facilitator advances the agenda and the second browser follows. |
+| TEST-4 | The whole suite runs unattended from one documented command, against the seed data and a fixed clock. |
+| TEST-5 | A short note on fixture and clock strategy, plus one committed failure artifact (for example a Playwright trace). |
+
+### Documentation and delivery (DOC)
+| ID | Requirement |
+|---|---|
+| DOC-1 | README of **2 pages or less**: setup, test command, assumptions (INT-*), known limitations, and which AI tools were used and where. |
+| DOC-2 | A **one-page** decision record covering: the data model including Issue/To-Do source links; API design; real-time transport and how meeting state is owned and recovered; how Make it an Issue stays duplicate-free; how past summaries stay unchanged. |
+| DOC-3 | A video of up to 7 minutes: the core journey with two browsers in one meeting, plus the main decisions. |
+| DOC-4 | Public repo; every link opens without requesting access. |
+
+### Bonus (only once the core is green)
+| ID | Requirement |
+|---|---|
+| BONUS-1 | Make it an Issue from an off-track Rock or an overdue To-Do, with the same no-duplicates rule. |
+| BONUS-2 | Lost-update protection for scores and Issue priority. |
+| BONUS-3 | Audit trail. |
+| BONUS-4 | A note on supporting 1,000 companies. |
+
+**Out of scope:** sign-up, email, billing, integrations, Private To-Dos, Long-Term Issues, CRUD of teams/users/Measurables/Rocks, meeting history page, dashed-link features other than BONUS-1.
+
+## 4. Interpretations (INT). Our calls where the brief is silent.
+
+| ID | Decision | Why |
+|---|---|---|
+| INT-1 | "During the meeting" means a timestamp in `[started_at, ended_at]` for that team. New meetings also store `meeting_id` on Issues solved and To-Dos created in them. | The seed has no meeting link; timestamps reproduce the seeded summaries exactly. |
+| INT-2 | Report at other dates is "as of now": records created after `now` don't exist; `done_at` or `solved_at` after `now` count as not done or not solved; only meetings with `ended_at <= now` are included. Milestone `done` and scores have no timestamps, so they are used as-is. | Values must be computable at any date; this is the only consistent reading. |
+| INT-3 | `scorecard_week` of a meeting = the week before the week containing `started_at` (local). | Matches "last closed week" at meeting time. |
+| INT-4 | The live clock: server time = `APP_NOW` + real time elapsed since process start, so meeting timers move. Tests and the rules report pin it exactly. A test-only endpoint can advance it (disabled unless `APP_ENV=test`). | A frozen clock would freeze timers and give every new record the same timestamp. |
+| INT-5 | A Complete Rock *with* Milestones gets its progress from the Milestones; the 100% case applies only to Rocks with no Milestones. | Literal reading of RULE-5. The seed has no counter-example. |
+| INT-6 | To-Do and Issue owners must be **members of that team** with role Admin or Team Member. A non-member Admin can act in any team but can't be assigned as owner there. | "The team's Admins". u1 is a member of Leadership only. |
+| INT-7 | Issue order ties (same priority and `created_at`) break by id. | Deterministic. |
+| INT-8 | Inaccessible team or resource → **404** (does not reveal existence). A known resource with a forbidden action → **403**. | Standard IDOR hygiene. |
+| INT-9 | Scores can be edited for any of the 13 shown weeks, but not future weeks. | Supports catching up on missed weeks. |
+| INT-10 | Only one rating per (meeting, user). Rating is accepted only while the meeting is in Conclude. | "In Conclude … can change it until the end." |
+| INT-11 | Starting a meeting while one is active for the team returns the active meeting (409, with its id), and the client then joins it. | One active meeting per team. |
+
+## 5. Seed facts and planted traps
+
+These are pinned by `tests/oracle/test_oracle.py`, and the full answer key is in `tests/fixtures/expected_rules_report.default.json`.
+
+- **Users and teams**
+  - u1 is the only Admin and is a member of Leadership only.
+  - Observers: u5 (Leadership) and u7 (Sales).
+  - u2 is on Leadership and Sales; u4 is on Leadership and Ops.
+  - Sales has u2, u6 and u7; Ops has u4, u8 and u9.
+- **t11** was done at `2026-11-02T05:30Z`. That is Sunday Nov 1, 23:30 CST, so it counts as done in week Oct 26. A fixed −5 offset or UTC dates get this wrong.
+- **t28** was done at `11-09T05:59Z`, which is Sunday 23:59 local, so it counts as done on time. **t29** was done at `11-09T06:01Z`, which is Monday 00:01 local, so it counts as late. Together they put **week Nov 2 at exactly 9/10 = 90% (meets target)**.
+- **r2** progress is 1/8 = 12.5% → **13**. **mt2** rating is 33/4 = 8.25 → **8.3**.
+- **ms2** is due today and not done, so r1 stays on track. **ms5** was due yesterday and is not done, so r2 is off track despite its seeded status of on track.
+- Boundary scores are on track: m2 = 3.0 (at most 3), m3 = 2.0 and 4 (between 2 and 4), m5 = 500 (at least 500). m5 has no score for Oct 19 or Nov 2 (both off track) but does have one for the current week Nov 9 (evaluated, so on track).
+- **i5** is the open linked Issue for (m1, Nov 2), so Make it an Issue returns it. **i6** is the *solved* linked Issue for (m4, Oct 26), so a new Issue is created.
+- **i4** has no priority, so it is last. The default Issue order is `i2, i1, i5, i3, i4`.
+- Overdue To-Dos at the default now: `t12, t31` (t30 is due today, so it is not overdue).
+- Meetings: mt1 has i7 solved and t20 created, rating 8.0. mt2 has i6 solved and t30 created, rating 8.3. Observer u5 attended both meetings and did not rate.

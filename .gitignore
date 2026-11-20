@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+
+# Playwright (the committed failure artifact lives in docs/verification/artifacts/)
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
+# Env & secrets
+.env
+.env.*
+!.env.example
+
+# Security audit runs (full-mode output; must stay untracked)
+.security-audit/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
