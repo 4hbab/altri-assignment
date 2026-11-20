@@ -38,9 +38,12 @@ This is the full list of end-to-end specs, written so each one can be implemente
 | `section-timer` | Timer text, `mm:ss`. Over time shows `+mm:ss` and `data-over-time="true"`. Also carries `data-elapsed-ms` (server-derived elapsed at last render) so specs can compare timers numerically. |
 | `connection-status` | Real-time connection indicator on the team page and the meeting page: `data-state="connected|reconnecting|disconnected"` |
 | `attendee-{userId}` | Attendee chip |
-| `advance-section`, `end-meeting`, `start-meeting` | Facilitator controls |
+| `advance-section`, `end-meeting`, `start-meeting`, `join-meeting` | Meeting controls |
+| `measurable-goal-{id}` | Goal text: "≥ 10", "≤ 3", "2–4", "= 1" |
+| `overdue-badge` | "Overdue" marker in a To-Do row |
+| `milestone-{id}` | Milestone row under an expanded Rock |
 | `rating-input`, `meeting-rating` | The user's own rating control; the average display |
-| `meeting-summary` | End-of-meeting summary container |
+| `meeting-summary` | End-of-meeting summary container, with `summary-scorecard-week`, `summary-measurable-{id}` (`data-status`), `summary-issue-{id}`, `summary-todo`, `summary-attendee-{userId}`, `summary-rating` |
 
 ---
 

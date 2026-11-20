@@ -171,7 +171,9 @@ Sub-cases (`RT-04b`, `DB-07c`, …) sharpen a parent case. Each is named after i
 
 | Req | Tests |
 |---|---|
-| PLAT-1 | E2E suite runs against `docker compose up` |
+| PLAT-1 | PLAT-1a (default compose never sets `APP_ENV=test`; seed service re-anchors), API-24; the E2E suite runs against the same compose file plus the test override |
+| PLAT-4 | DB-19, DB-19b |
+| PLAT-7 | Structural: `scripts/verify.sh` stages (backend `uv`, frontend `npm`, e2e Playwright) fail if the stack's tooling is absent |
 | PLAT-2 | DB-09, ids asserted throughout |
 | PLAT-3 / INT-4 | RT-01..03, RT-13, API-21, API-21b, API-24, API-42, API-51, REP-01 |
 | PLAT-5 | API-25 |
@@ -205,4 +207,17 @@ Sub-cases (`RT-04b`, `DB-07c`, …) sharpen a parent case. Each is named after i
 | TEST-2 | API-01, API-02, API-03 |
 | TEST-3 | **E2E-22** |
 | TEST-4 | `scripts/verify.sh --strict` |
-| TEST-5 | `docs/verification/README.md` (clock and fixtures) + committed trace from E2E-99 |
+| TEST-5 | `docs/verification/README.md` (clock and fixtures) + committed trace from E2E-99 (pending: needs the running stack) |
+| INT-1 | RT-23, API-43, API-46, API-47 |
+| INT-2 | RT-22, RT-23b, API-42, REP-01 (mid-meeting date) |
+| INT-3 | RT-23, API-43, API-47b |
+| INT-4 | API-21b, API-42, API-44, API-51, DB-09c..e, DB-16 |
+| INT-5 | RT-16b |
+| INT-6 | API-08b, API-12, API-28, E2E-15b |
+| INT-7 | RT-18 |
+| INT-8 | API-01, API-01b, API-07 |
+| INT-9 | API-14 |
+| INT-10 | API-19, API-16c, DB-11 |
+| INT-11 | API-15, API-16, E2E-23 |
+| INT-12 | RT-22 (2027-01-04), API-40 |
+| INT-13 | RT-22 (2026-11-02T05:30Z, 2026-11-04T15:50Z) |
