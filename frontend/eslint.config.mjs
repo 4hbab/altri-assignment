@@ -11,10 +11,8 @@ const eslintConfig = [
   },
   ...compat.extends("next/core-web-vitals", "next/typescript"),
   {
-    // Unit tests are plain Node code, not React. A helper named `use…` (e.g. useTimeZone in
-    // format.test.ts) is not a hook, so the hooks rule would be a false positive there.
-    files: ["src/**/__tests__/**/*.ts"],
-    rules: { "react-hooks/rules-of-hooks": "off" },
+    // User text (Issue titles, notes, To-Dos) is only ever rendered as React text.
+    rules: { "react/no-danger": "error" },
   },
 ];
 

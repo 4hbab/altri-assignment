@@ -202,14 +202,14 @@ Sub-cases (`RT-04b`, `DB-07c`, …) sharpen a parent case. Each is named after i
 | AUTH-3 | API-01, API-07, API-22, E2E-03 |
 | AUTH-4 | API-02, API-08, API-08b, API-17, API-18, API-19b, API-23, E2E-04, E2E-24 |
 | AUTH-5 | API-11, API-12, API-14, API-19 |
-| SC-1 | RT-04..06, API-29, API-41, E2E-05 |
+| SC-1 | RT-04..06, API-29, API-41, E2E-05, FE-23..27 (`weekLabel`) |
 | SC-2 | API-14, API-30, E2E-06, E2E-07 |
 | SC-3 / RULE-8 | API-03..06, API-05b, DB-01, DB-02, E2E-08..10 |
-| IS-1 / RULE-6 | RT-17, RT-18, API-31, API-34, E2E-11 |
+| IS-1 / RULE-6 | RT-17, RT-18, API-31, API-34, E2E-11, FE-28..31 (`issueSourceLabel`) |
 | IS-2..IS-5 | API-11, API-32..35, E2E-12..14 |
 | IS-6 | API-12, API-13, API-36, E2E-15 |
 | TD-1 / RULE-3 | RT-12, RT-13, API-37, E2E-16 |
-| TD-2 / RULE-2 | RT-07..11, API-38, E2E-17 |
+| TD-2 / RULE-2 | RT-07..11, API-38, E2E-17, FE-32..35 (`formatPercent`) |
 | TD-3 | API-39, E2E-18 |
 | RK-1 / RULE-4,5 | RT-14..16, API-40, E2E-19 |
 | MT-1, MT-2 | API-15, API-16, E2E-20, E2E-23 |

@@ -35,7 +35,7 @@ const JANUARY_OFFSET: Record<string, number> = {
  * change of process.env.TZ in Vitest's default `forks` pool but not in `threads`/`vmThreads`;
  * without this guard FE-27 and FE-30 would pass there without testing anything.
  */
-function useTimeZone(zone: keyof typeof JANUARY_OFFSET): void {
+function setProcessTimeZone(zone: keyof typeof JANUARY_OFFSET): void {
   process.env.TZ = zone;
   expect(
     new Date(2027, 0, 15, 12).getTimezoneOffset(),
@@ -81,7 +81,7 @@ describe('weekLabel', () => {
   it('FE-27 never shifts the date, whatever the process time zone', () => {
     for (const zone of Object.keys(JANUARY_OFFSET)) {
       // Pacific/Pago_Pago is UTC-11 and Pacific/Kiritimati is UTC+14: the extremes.
-      useTimeZone(zone);
+      setProcessTimeZone(zone);
       for (const [input, label] of WEEK_LABELS) {
         expect(weekLabel(input), `${input} in ${zone}`).toBe(label);
       }
@@ -108,7 +108,7 @@ describe('issueSourceLabel', () => {
   });
 
   it('FE-30 does not shift the week in a time zone west of UTC', () => {
-    useTimeZone('America/Los_Angeles');
+    setProcessTimeZone('America/Los_Angeles');
     expect(issueSourceLabel({ measurable_name: 'Avg first response', week_start: '2026-11-02' })).toBe(
       'Avg first response · week of Nov 2',
     );
