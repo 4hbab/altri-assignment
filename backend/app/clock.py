@@ -47,21 +47,23 @@ def project(base_instant: datetime, wall_anchor: datetime, wall: datetime) -> da
     return base + (_require_aware(wall, "wall") - anchor)
 
 
-def now(session: Session) -> datetime:
-    """The current application time (UTC-aware, microsecond precision)."""
+def now(session: Session, wall: datetime | None = None) -> datetime:
+    """The current application time (UTC-aware, microsecond precision), at wall-clock instant `wall`
+    (default: read the wall clock now)."""
     row = session.execute(
         select(AppClock.base_instant, AppClock.wall_anchor).where(AppClock.id == CLOCK_ROW_ID)
     ).one_or_none()
     if row is None:
         raise ClockNotAnchoredError("app_clock has no row; run `python -m app.seed`")
-    return project(row.base_instant, row.wall_anchor, wall_now())
+    return project(row.base_instant, row.wall_anchor, wall_now() if wall is None else wall)
 
 
-def anchor(session: Session, instant: datetime) -> datetime:
-    """Pin the clock: from now on, now() == instant + (wall - this moment). Upserts the single row.
-    The caller commits."""
+def anchor(session: Session, instant: datetime, wall: datetime | None = None) -> datetime:
+    """Pin the clock: from wall-clock instant `wall` (default: now) on, now() == instant + (wall' - wall).
+    Upserts the single row. The caller commits."""
     instant = _require_aware(instant, "instant")
-    stmt = insert(AppClock).values(id=CLOCK_ROW_ID, base_instant=instant, wall_anchor=wall_now())
+    wall = wall_now() if wall is None else _require_aware(wall, "wall")
+    stmt = insert(AppClock).values(id=CLOCK_ROW_ID, base_instant=instant, wall_anchor=wall)
     stmt = stmt.on_conflict_do_update(
         index_elements=[AppClock.id],
         set_={"base_instant": stmt.excluded.base_instant, "wall_anchor": stmt.excluded.wall_anchor},
@@ -89,8 +91,11 @@ def advance(session: Session, seconds: int) -> datetime:
         raise ValueError("seconds must be >= 0")
     # Lock the row so two concurrent advances add up instead of one overwriting the other.
     session.execute(select(AppClock.id).where(AppClock.id == CLOCK_ROW_ID).with_for_update())
-    target = now(session) + timedelta(seconds=seconds)
-    return anchor(session, target)
+    # One wall-clock reading for both the projection and the new anchor: with two readings, the time
+    # between them would be lost, and readers that saw now() in that gap would see it move backwards.
+    wall = wall_now()
+    target = now(session, wall) + timedelta(seconds=seconds)
+    return anchor(session, target, wall)
 
 
 # ------------------------------------------------------------------------------------------ formatting

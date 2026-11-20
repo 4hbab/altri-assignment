@@ -2,8 +2,9 @@
 
     uvicorn --factory app.main:create_app
 
-`create_app(settings)` wires the error envelope, the JSON-only-writes (415) middleware, the database and the
-routers. The unauthenticated `/api/__test__/*` routes are mounted only when `settings.app_env == "test"`.
+`create_app(settings)` wires the error envelope, the CSRF write guard (403 cross-origin / 415 non-JSON,
+INT-14), the database and the routers (app/api). The unauthenticated `/api/__test__/*` routes are mounted
+only when `settings.app_env == "test"`.
 """
 
 from __future__ import annotations
@@ -17,10 +18,11 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from . import clock
+from .api import register_routers
 from .broadcast import NullBroadcaster
 from .config import Settings
 from .db import get_db, make_engine, make_session_factory
-from .errors import JsonOnlyWritesMiddleware, install_error_handlers
+from .errors import WriteGuardMiddleware, install_error_handlers
 
 API_VERSION = "0.1.0"
 
@@ -69,11 +71,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.broadcaster = NullBroadcaster()
 
     install_error_handlers(app)
-    app.add_middleware(JsonOnlyWritesMiddleware)
+    app.add_middleware(WriteGuardMiddleware, allowed_origins=settings.allowed_origins)
 
-    # Routes are registered on the app itself (FastAPI's include_router adds a lazy wrapper whose routes
-    # are not listed in app.routes, and API-24 inspects app.routes). Feature routers may still be included.
+    # The public probes and the test-only routes are registered on the app itself: FastAPI's include_router
+    # adds a lazy wrapper whose routes are not listed in app.routes, and API-24 inspects app.routes for
+    # them. Feature routers (app/api) are included normally.
     register_public_routes(app)
+    register_routers(app)
     if settings.is_test:
         from . import testing
 

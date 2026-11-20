@@ -18,6 +18,7 @@ from .helpers import (
     TM_LEAD_2,
     TM_LEAD_3,
     TM_SALES,
+    WEB_ORIGIN,
     WRITE_ENDPOINTS,
     advance,
     assert_between,
@@ -114,8 +115,24 @@ def test_API_11_malformed_json_body_is_422(as_user: AsUser) -> None:
     r = blake.post(
         "/api/teams/team_lead/issues", content=b"{not json", headers={"Content-Type": "application/json"}
     )
-    assert_error(r, 422, "validation_error")
+    body = assert_error(r, 422, "validation_error")
+    assert [d["field"] for d in body["error"]["details"]] == ["body"], "a non-JSON body is the body's fault"
     assert team_snapshot(blake, LEAD, LEAD_MEETING_PATHS) == before
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [b"{not json", b'{"user_id": "u2"', b"", b"[]", b'"u2"'],
+    ids=["garbage", "truncated", "empty", "array", "string"],
+)
+def test_API_11_malformed_sign_in_body_names_the_body_field(anon: httpx.Client, raw: bytes) -> None:
+    """A body that is not a JSON object is reported on the field "body" (not a byte offset), and signs
+    nobody in."""
+    r = anon.post("/api/session", content=raw, headers={"Content-Type": "application/json"})
+    body = assert_error(r, 422, "validation_error")
+    assert [d["field"] for d in body["error"]["details"]] == ["body"], body
+    assert "l10_session" not in anon.cookies
+    assert_error(anon.get("/api/me"), 401, "unauthenticated")
 
 
 def test_API_11_boundary_lengths_are_accepted_and_trimmed(as_user: AsUser) -> None:
@@ -339,6 +356,76 @@ def test_API_11c_non_json_content_type_is_415_and_nothing_is_written(as_user: As
     expected = CSRF_JSON_STATUS.get(endpoint.name, 200)
     assert r.status_code == expected, f"{endpoint.name} as application/json: {r.status_code} {r.text}"
     assert team_snapshot(casey, LEAD, LEAD_MEETING_PATHS) != before, "the JSON control must change state"
+
+
+# ---------------------------------------------------------------------------
+# API-11d: CSRF, origin rule (INT-14). Every port of localhost is the same *site*, so a page on
+# http://localhost:4444 gets the SameSite=Lax cookie attached to a credentialed no-cors request, and a
+# bodiless POST/DELETE passes the media-type rule of API-11c. A write whose Origin is present and not an
+# allowed origin, or whose Sec-Fetch-Site is present and not same-origin/none, is 403 before any route runs.
+# ---------------------------------------------------------------------------
+FOREIGN_ORIGIN = "http://localhost:4444"
+CROSS_ORIGIN_HEADERS: list[Any] = [
+    pytest.param({"Origin": FOREIGN_ORIGIN}, id="foreign_origin"),
+    pytest.param({"Origin": "null"}, id="null_origin"),
+    pytest.param({"Origin": WEB_ORIGIN + ".evil.example"}, id="suffixed_origin"),
+    pytest.param({"Sec-Fetch-Site": "same-site"}, id="sec_fetch_same_site"),
+    pytest.param({"Sec-Fetch-Site": "cross-site"}, id="sec_fetch_cross_site"),
+    pytest.param({"Origin": WEB_ORIGIN, "Sec-Fetch-Site": "same-site"}, id="allowed_origin_but_same_site"),
+    pytest.param(
+        {"Origin": FOREIGN_ORIGIN, "Sec-Fetch-Site": "same-origin"}, id="foreign_origin_same_origin"
+    ),
+]
+
+
+@pytest.mark.parametrize("headers", CROSS_ORIGIN_HEADERS)
+def test_API_11d_cross_origin_bodiless_sign_out_is_403_and_session_survives(
+    as_user: AsUser, headers: dict[str, str]
+) -> None:
+    casey = as_user(TM_LEAD)
+    r = casey.delete("/api/session", headers=headers)  # no body, no Content-Type: passes the 415 rule
+    assert_error(r, 403, "forbidden")
+    assert get_ok(casey, "/api/me")["id"] == TM_LEAD, "the refused sign-out must not revoke the session"
+
+
+@pytest.mark.parametrize("headers", CROSS_ORIGIN_HEADERS)
+def test_API_11d_cross_origin_json_sign_in_is_403_and_sets_no_cookie(
+    anon: httpx.Client, headers: dict[str, str]
+) -> None:
+    r = anon.post("/api/session", json={"user_id": TM_LEAD}, headers=headers)
+    assert_error(r, 403, "forbidden")
+    assert "l10_session" not in anon.cookies
+    assert not [v for k, v in r.headers.multi_items() if k.lower() == "set-cookie"]
+    assert_error(anon.get("/api/me"), 401, "unauthenticated")
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        pytest.param({"Origin": WEB_ORIGIN}, id="web_origin"),
+        pytest.param({"Origin": WEB_ORIGIN, "Sec-Fetch-Site": "same-origin"}, id="web_origin_same_origin"),
+        pytest.param({"Sec-Fetch-Site": "none"}, id="sec_fetch_none"),
+        pytest.param({}, id="no_browser_headers"),
+    ],
+)
+def test_API_11d_positive_control_same_origin_writes_work(
+    anon: httpx.Client, headers: dict[str, str]
+) -> None:
+    r = anon.post("/api/session", json={"user_id": TM_LEAD}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert get_ok(anon, "/api/me")["id"] == TM_LEAD
+    r = anon.delete("/api/session", headers=headers)
+    assert r.status_code == 204, r.text
+    assert_error(anon.get("/api/me"), 401, "unauthenticated")
+
+
+def test_API_11d_reads_are_not_affected_by_origin(as_user: AsUser) -> None:
+    """Only state-changing methods are guarded; a cross-origin page cannot read the response anyway (no
+    CORS headers are ever sent)."""
+    casey = as_user(TM_LEAD)
+    r = casey.get("/api/me", headers={"Origin": FOREIGN_ORIGIN, "Sec-Fetch-Site": "same-site"})
+    assert r.status_code == 200, r.text
+    assert "access-control-allow-origin" not in {k.lower() for k in r.headers}
 
 
 # ---------------------------------------------------------------------------

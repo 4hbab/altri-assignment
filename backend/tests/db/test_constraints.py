@@ -24,6 +24,7 @@ from psycopg.errors import (
     NotNullViolation,
     UniqueViolation,
 )
+from sqlalchemy import text as sql_text
 
 pytestmark = pytest.mark.db
 
@@ -643,6 +644,25 @@ def test_DB_09e_anchor_clock_re_anchors_without_touching_data(run_seed, autocomm
         run_seed("--reset")
 
 
+def test_DB_09f_plain_seed_rerun_never_resurrects_deleted_rows(run_seed, autocommit_conn) -> None:
+    # INT-15: a plain `python -m app.seed` on a seeded database leaves the data alone, so a row a user
+    # deleted (here: a cleared score) stays deleted instead of coming back from seed.json.
+    gone = "SELECT count(*) FROM scores WHERE measurable_id = 'm5' AND week_start = '2026-11-09'"
+    try:
+        run_seed("--reset")
+        assert autocommit_conn.execute(gone).fetchone()[0] == 1, "seed.json has a score for m5, Nov 9"
+        autocommit_conn.execute("DELETE FROM scores WHERE measurable_id = 'm5' AND week_start = '2026-11-09'")
+        before = full_rows(autocommit_conn)
+
+        run_seed()
+
+        assert autocommit_conn.execute(gone).fetchone()[0] == 0, "the plain seed resurrected a deleted score"
+        assert full_rows(autocommit_conn) == before
+    finally:
+        run_seed("--reset")
+    assert autocommit_conn.execute(gone).fetchone()[0] == 1, "--reset restores the seed"
+
+
 # ================================================================ DB-10: cross-team composite FKs
 
 
@@ -673,6 +693,31 @@ def test_DB_10b_moving_a_linked_row_to_another_team_is_rejected(db, rows, world,
         db.execute("UPDATE todos SET team_id = %s WHERE id = %s", [world.team_b, todo])
     with rejects(ForeignKeyViolation):
         db.execute("UPDATE issues SET team_id = %s WHERE id = %s", [world.team_b, issue])
+
+
+def test_DB_10d_meeting_links_must_be_in_the_same_team(rows, world, rejects, accepts) -> None:
+    # An Issue solved in, or a To-Do created in, a meeting of ANOTHER team is rejected by the composite
+    # FKs (team_id, solved_in_meeting_id / created_in_meeting_id) -> meetings(team_id, id).
+    solved = {"solved_at": T1, "resolution_note": "Fixed it."}
+    with accepts():
+        rows.issue(team_id=world.team_a, solved_in_meeting_id=world.meeting_a, **solved)
+        rows.todo(team_id=world.team_a, created_in_meeting_id=world.meeting_a)
+    with rejects(ForeignKeyViolation):
+        rows.issue(team_id=world.team_b, solved_in_meeting_id=world.meeting_a, **solved)
+    with rejects(ForeignKeyViolation):
+        rows.todo(team_id=world.team_b, created_in_meeting_id=world.meeting_a)
+
+
+def test_DB_10d_moving_a_meeting_linked_row_to_another_team_is_rejected(
+    db, rows, world, rejects, accepts
+) -> None:
+    with accepts():
+        issue = rows.issue(solved_in_meeting_id=world.meeting_a, solved_at=T1, resolution_note="Fixed it.")
+        todo = rows.todo(created_in_meeting_id=world.meeting_a)
+    with rejects(ForeignKeyViolation):
+        db.execute("UPDATE issues SET team_id = %s WHERE id = %s", [world.team_b, issue])
+    with rejects(ForeignKeyViolation):
+        db.execute("UPDATE todos SET team_id = %s WHERE id = %s", [world.team_b, todo])
 
 
 def test_DB_10c_seed_rows_from_the_plan(db, rejects, accepts) -> None:
@@ -812,6 +857,48 @@ def test_DB_16_app_clock_holds_a_single_row(db, rejects, accepts) -> None:
         db.execute("INSERT INTO app_clock (id, base_instant, wall_anchor) VALUES (1, %s, %s)", [T0, T0])
     with rejects(UniqueViolation):
         db.execute("INSERT INTO app_clock (id, base_instant, wall_anchor) VALUES (1, %s, %s)", [T1, T1])
+
+
+def test_DB_16b_clock_advance_reads_the_wall_clock_once(database_url, monkeypatch) -> None:
+    """INT-4: advance(n) moves the projection by exactly n seconds. With a fake wall clock that ticks one
+    second per reading, a second reading inside advance() would lose that second, and now() after
+    advance(0) would be behind the pre-advance projection (readers would see time go backwards).
+    Runs in a transaction that is rolled back, so the shared clock row is untouched."""
+    from datetime import timedelta
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app import clock
+    from app.config import sqlalchemy_url
+
+    ticks = iter(range(10_000))
+    start = datetime(2030, 1, 1, tzinfo=UTC)
+    readings: list[datetime] = []
+
+    def fake_wall() -> datetime:
+        readings.append(start + timedelta(seconds=next(ticks)))
+        return readings[-1]
+
+    monkeypatch.setattr(clock, "wall_now", fake_wall)
+    engine = create_engine(sqlalchemy_url(database_url))
+    try:
+        with Session(engine) as s, s.begin():
+            base, anchor_at = s.execute(
+                sql_text("SELECT base_instant, wall_anchor FROM app_clock WHERE id = 1")
+            ).one()
+            before = clock.now(s)
+            clock.advance(s, 0)
+            after = clock.now(s)
+            assert after >= before, "advance(0) moved now() backwards"
+            expected = clock.project(base, anchor_at, readings[-1])
+            assert after == expected, "advance(0) must not change the clock"
+            clock.advance(s, 90)
+            after_90 = clock.now(s)
+            assert after_90 == clock.project(base, anchor_at, readings[-1]) + timedelta(seconds=90)
+            s.rollback()
+    finally:
+        engine.dispose()
 
 
 def test_DB_17_user_email_is_unique(rows, world, rejects) -> None:

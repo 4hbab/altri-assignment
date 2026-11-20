@@ -139,7 +139,9 @@ These prove every Team page and Meeting page requirement at the API level, not o
 | API-49b | In Conclude, a To-Do added and an Issue solved arrive as a `meeting` message within 1 s | MT-6, MT-10 | 🟨 |
 | API-49c | A socket killed without a close frame doesn't block delivery to the others | MT-6 | 🟨 |
 | API-50b | Every `invalidate` and `meeting` message is sent after commit (a GET on receipt sees the change) | MT-6 | 🟨 |
-| PLAT-1a | `docker-compose.yml`: no service sets `APP_ENV=test`; a `seed` service runs `--anchor-clock` and `api` waits for it | PLAT-1, INT-4 | 🟨 |
+| PLAT-1a | `docker-compose.yml`: every `APP_ENV` is exactly `production`; a `seed` service runs `--anchor-clock` and `api` waits for it | PLAT-1, INT-4 | 🟨 |
+| API-11d | Same-site cross-origin writes: `Origin` not in `allowed_origins`, or `Sec-Fetch-Site` other than same-origin/none, → 403 before routing (bodiless `DELETE /api/session` keeps the session); allowed origin works (INT-14) | AUTH-5 (CSRF) | 🟨 |
+| API-01b (pattern) | `tests/api/test_check_order.py`: an outsider's invalid body to another team's write gets 404, not 422; the documented body-parsing pattern keeps 401 → 404 → 403 → 422 → 409 | INT-8 | 🟨 |
 
 ### 2c. Sub-cases
 
@@ -155,6 +157,14 @@ Sub-cases (`RT-04b`, `DB-07c`, …) sharpen a parent case. Each is named after i
   - DB-17: email is unique.
   - DB-18: duplicate membership or attendee is rejected.
   - DB-19/19b: column types are timestamptz, date and numeric, and seed timestamps are UTC instants.
+- **Review-driven cases:**
+  - DB-09f: the plain seed never resurrects a deleted seeded row (INT-15).
+  - DB-10d: an Issue's or To-Do's meeting must belong to the same team (composite FKs).
+  - DB-16b: `advance(0)` never moves the clock backwards.
+  - RT-04d, RT-11d, RT-15b, RT-17e, RT-19d, RT-20g, API-05c: input guards of the pure rules.
+  - RT-23c: INT-3 at local midnight (Sun 23:30 CST, Mon 00:00 CST). RT-23d: INT-1 closed window and stored meeting links, created-at-now, active meeting excluded.
+  - REP-01f: a naive `APP_NOW` is read as UTC.
+  - `tests/unit/test_settings.py`: settings defaults (naive APP_NOW, allowed origins).
 - **More DB cases:**
   - DB-09e: `--anchor-clock` re-anchors without touching data.
   - DB-20/20b: every listed column is NOT NULL (62 columns), and the nullable ones accept NULL.

@@ -11,7 +11,8 @@ Route code raises `ApiError` (or one of the helpers below); FastAPI/Starlette er
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
+from http import HTTPStatus
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -97,9 +98,12 @@ def validation_details(errors: Sequence[Any]) -> list[dict[str, str]]:
     details = []
     for err in errors:
         message = str(err.get("msg", "Invalid value"))
-        if err.get("type") == "extra_forbidden":
+        kind = err.get("type")
+        if kind == "extra_forbidden":
             message = "Unknown field"
-        details.append({"field": _field_name(err.get("loc", ())), "message": message})
+        # A body that is not JSON at all: FastAPI reports ("body", <byte offset>); the field is the body.
+        field = "body" if kind == "json_invalid" else _field_name(err.get("loc", ()))
+        details.append({"field": field, "message": message})
     return details
 
 
@@ -112,9 +116,17 @@ async def _http_error(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, StarletteHTTPException)
     status = exc.status_code
     code = CODES_BY_STATUS.get(status, "error")
-    detail = exc.detail if isinstance(exc.detail, str) else None
-    # Starlette's default details ("Not Found") are replaced with the contract's wording.
-    message = DEFAULT_MESSAGES.get(status, detail or "Error")
+    detail = exc.detail if isinstance(exc.detail, str) and exc.detail.strip() else None
+    try:
+        default_phrase = HTTPStatus(status).phrase
+    except ValueError:
+        default_phrase = None
+    # Starlette's default detail (the status phrase, e.g. "Not Found") is replaced with the contract's
+    # wording; a specific message someone raised is kept.
+    if detail is not None and detail != default_phrase:
+        message = detail
+    else:
+        message = DEFAULT_MESSAGES.get(status, detail or "Error")
     return envelope(status, code, message, None, getattr(exc, "headers", None))
 
 
@@ -135,9 +147,11 @@ def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(Exception, _unexpected)
 
 
-# ------------------------------------------------------------------------------------------ 415 / CSRF
+# ------------------------------------------------------------------------------------------ CSRF (INT-14)
 
 STATE_CHANGING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+# Sec-Fetch-Site values a browser sends for a request this origin's own pages made (or a typed URL).
+TRUSTED_FETCH_SITES = frozenset({b"same-origin", b"none"})
 
 
 def _has_body(headers: dict[bytes, bytes]) -> bool:
@@ -158,19 +172,48 @@ def is_json_or_bodiless(headers: dict[bytes, bytes]) -> bool:
     return media_type == b"application/json"
 
 
-class JsonOnlyWritesMiddleware:
-    """CSRF defence in depth next to SameSite=Lax (contracts.md section 5, "Timers and CSRF"; API-11c):
-    a POST/PUT/PATCH/DELETE that is not JSON gets 415 before any route code runs, so nothing is written.
-    Pure ASGI, so WebSockets and streaming are untouched."""
+def is_trusted_origin(headers: dict[bytes, bytes], allowed_origins: frozenset[bytes]) -> bool:
+    """True unless a browser says the request comes from another origin.
 
-    def __init__(self, app: ASGIApp) -> None:
+    - `Origin` present: it must be exactly one of `allowed_origins` (no prefix or suffix matching; the
+      literal `null` is never allowed).
+    - `Sec-Fetch-Site` present: it must be `same-origin` or `none`. `same-site` is refused on purpose:
+      every port of localhost is the same *site*, so SameSite=Lax alone would let a page on another
+      localhost port send the cookie.
+    A request with neither header is not from a modern browser's cross-origin fetch (curl, tests, server
+    to server); it passes, and still needs a valid session cookie for anything but sign-in."""
+    origin = headers.get(b"origin")
+    if origin is not None and origin.strip().rstrip(b"/") not in allowed_origins:
+        return False
+    fetch_site = headers.get(b"sec-fetch-site")
+    return fetch_site is None or fetch_site.strip().lower() in TRUSTED_FETCH_SITES
+
+
+class WriteGuardMiddleware:
+    """CSRF defence for every POST/PUT/PATCH/DELETE (INT-14; contracts.md section 5, "Timers and CSRF"),
+    applied before any route code runs, so a refused request writes nothing and needs no session:
+
+    1. a browser request from a foreign origin (`Origin` not allowed, or `Sec-Fetch-Site` other than
+       same-origin/none) -> 403 `forbidden` (API-11d);
+    2. a body that is not JSON (text/plain, forms) or a body without a Content-Type -> 415 (API-11c).
+
+    Together with the SameSite=Lax cookie this covers bodiless no-cors POST/DELETE from a same-site page
+    (another localhost port), which the media-type rule alone lets through. Pure ASGI, so WebSockets
+    (which check Origin in their own handshake) and streaming are untouched."""
+
+    def __init__(self, app: ASGIApp, allowed_origins: Iterable[str] = ()) -> None:
         self.app = app
+        self.allowed_origins = frozenset(o.strip().rstrip("/").encode() for o in allowed_origins)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and scope["method"] in STATE_CHANGING:
             headers = {k.lower(): v for k, v in scope.get("headers", [])}
-            if not is_json_or_bodiless(headers):
+            response = None
+            if not is_trusted_origin(headers, self.allowed_origins):
+                response = envelope(403, "forbidden", "Cross-origin request refused")
+            elif not is_json_or_bodiless(headers):
                 response = envelope(415, "unsupported_media_type", DEFAULT_MESSAGES[415])
+            if response is not None:
                 await response(scope, receive, send)
                 return
         await self.app(scope, receive, send)

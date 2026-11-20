@@ -15,6 +15,7 @@ the brief and seed.json (comments say how), never from the app.
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -125,3 +126,9 @@ def test_RT_23d_meeting_window_is_closed_and_stored_links_count(conn: Connection
     # No priority and the newest: last in Issue order, after i4 (seed order i2, i1, i5, i3, i4).
     assert report["teams"]["team_lead"]["issue_order"] == ["i2", "i1", "i5", "i3", "i4", "i_edge_now"]
     assert "mt_edge_active" not in report["teams"]["team_sales"]["meetings"]
+
+
+def test_REP_01f_cli_reads_a_naive_app_now_as_utc(run_cli, fixture_report, assert_same) -> None:  # type: ignore[no-untyped-def]
+    """The brief defines APP_NOW as UTC: a value without `Z` must not crash the report (review of 97ef7d5)."""
+    out = run_cli("app.rules_report", app_now="2026-11-11T15:00:00").stdout
+    assert_same(fixture_report, json.loads(out))

@@ -2,6 +2,16 @@
 
 Everything comes from the environment. `app_env` defaults to "production": only an explicit
 `APP_ENV=test` mounts the unauthenticated `/api/__test__/*` routes (API-24, PLAT-1a).
+
+`APP_NOW` is a UTC instant (requirements.md section 2). A value with an offset (`Z`, `+01:00`) is converted
+to UTC; a naive value (`2026-11-11T15:00:00`, no offset) is taken to be UTC, never local time.
+
+`allowed_origins` is the exact-match list of browser origins allowed to make state-changing requests
+(INT-14, CSRF) and to open the WebSocket. The defaults cover the compose stack (:3000) and the test and
+native stacks (:3001), on both `localhost` and `127.0.0.1`.
+
+`session_secret` is accepted for compatibility with the contract's Settings fields but is unused: sessions
+are random server-side ids (sessions table), so there is nothing to sign.
 """
 
 from __future__ import annotations
@@ -16,6 +26,12 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 DEFAULT_APP_NOW = datetime(2026, 11, 11, 15, 0, 0, tzinfo=UTC)
 DEFAULT_DATABASE_URL = "postgresql://l10:l10@localhost:5432/l10"
+DEFAULT_ALLOWED_ORIGINS = (
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:3001",
+    "http://127.0.0.1:3001",
+)
 
 _DRIVER_SUFFIX = re.compile(r"^(postgres(?:ql)?)(\+[A-Za-z0-9_]+)?://")
 
@@ -36,8 +52,11 @@ class Settings(BaseSettings):
     app_env: str = "production"
     database_url: str = DEFAULT_DATABASE_URL
     app_now: datetime = DEFAULT_APP_NOW
-    session_secret: str = "dev-only-insecure-session-secret-change-me"
-    allowed_origins: Annotated[list[str], NoDecode] = ["http://localhost:3000"]
+    session_secret: str | None = None  # unused; see the module docstring
+    # The stack is plain http on localhost, so the session cookie has no Secure flag unless this is set
+    # (behind HTTPS).
+    session_cookie_secure: bool = False
+    allowed_origins: Annotated[list[str], NoDecode] = list(DEFAULT_ALLOWED_ORIGINS)
 
     @field_validator("database_url")
     @classmethod
@@ -46,9 +65,10 @@ class Settings(BaseSettings):
 
     @field_validator("app_now")
     @classmethod
-    def _require_aware_utc(cls, value: datetime) -> datetime:
+    def _as_utc(cls, value: datetime) -> datetime:
+        """APP_NOW is defined as UTC: a naive value is UTC; an aware one is converted to UTC."""
         if value.tzinfo is None or value.utcoffset() is None:
-            raise ValueError("APP_NOW must include a UTC offset, e.g. 2026-11-11T15:00:00Z")
+            return value.replace(tzinfo=UTC)
         return value.astimezone(UTC)
 
     @field_validator("allowed_origins", mode="before")

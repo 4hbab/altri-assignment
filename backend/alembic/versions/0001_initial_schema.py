@@ -3,7 +3,8 @@
 Enums are CHECK constraints (no Postgres enum types, so the downgrade leaves nothing behind).
 The partial unique indexes back "one unsolved Issue per (measurable, week)" (RULE-8; the arbiter of
 Make it an Issue's INSERT ... ON CONFLICT) and "one active meeting per team" (MT-1). Composite foreign keys
-keep an Issue's source Measurable and a To-Do's source Issue in the row's own team.
+keep an Issue's source Measurable, a To-Do's source Issue and the meeting an Issue was solved in or a
+To-Do created in, in the row's own team.
 
 Revision ID: 0001
 Revises:
@@ -110,6 +111,7 @@ def upgrade() -> None:
         ),
         sa.ForeignKeyConstraint(["team_id"], ["teams.id"], name=op.f("fk_meetings_team_id_teams")),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_meetings")),
+        sa.UniqueConstraint("team_id", "id", name=op.f("uq_meetings_team_id_id")),
     )
     op.create_index(
         op.f("ix_meetings_team_id_started_at"), "meetings", ["team_id", "started_at"], unique=False
@@ -176,7 +178,9 @@ def upgrade() -> None:
         sa.CheckConstraint("priority BETWEEN 1 AND 5", name=op.f("ck_issues_priority_range")),
         sa.ForeignKeyConstraint(["owner_id"], ["users.id"], name=op.f("fk_issues_owner_id_users")),
         sa.ForeignKeyConstraint(
-            ["solved_in_meeting_id"], ["meetings.id"], name=op.f("fk_issues_solved_in_meeting_id_meetings")
+            ["team_id", "solved_in_meeting_id"],
+            ["meetings.team_id", "meetings.id"],
+            name=op.f("fk_issues_team_id_solved_in_meeting_id_meetings"),
         ),
         sa.ForeignKeyConstraint(
             ["team_id", "source_measurable_id"],
@@ -254,7 +258,9 @@ def upgrade() -> None:
         sa.Column("created_in_meeting_id", sa.Text(), nullable=True),
         sa.CheckConstraint("title ~ '[^[:space:]]'", name=op.f("ck_todos_title_not_blank")),
         sa.ForeignKeyConstraint(
-            ["created_in_meeting_id"], ["meetings.id"], name=op.f("fk_todos_created_in_meeting_id_meetings")
+            ["team_id", "created_in_meeting_id"],
+            ["meetings.team_id", "meetings.id"],
+            name=op.f("fk_todos_team_id_created_in_meeting_id_meetings"),
         ),
         sa.ForeignKeyConstraint(["owner_id"], ["users.id"], name=op.f("fk_todos_owner_id_users")),
         sa.ForeignKeyConstraint(

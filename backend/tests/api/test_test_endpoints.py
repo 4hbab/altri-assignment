@@ -121,6 +121,9 @@ def test_API_24_app_env_test_from_the_environment_mounts_test_routes(monkeypatch
 # ---------------------------------------------------------------------------
 COMPOSE_FILE = REPO_ROOT / "docker-compose.yml"
 TEST_VALUE = re.compile(r"""^\s*["']?(test|\$\{APP_ENV:?-test\})["']?\s*$""")
+# Every APP_ENV the default stack sets must be exactly this literal: no interpolation (`${APP_ENV:-...}`
+# could be turned into `test` from the shell), no other value.
+PRODUCTION = "production"
 
 
 def _compose_text() -> str:
@@ -180,6 +183,10 @@ def test_PLAT_1a_default_compose_never_sets_app_env_test_and_seeds_with_anchor_c
         assert not re.search(r"""APP_ENV["']?\s*[:=]\s*["']?(test\b|\$\{APP_ENV:?-test\})""", text), (
             "docker-compose.yml sets APP_ENV=test"
         )
+        values = re.findall(r"""(?m)^\s*-?\s*["']?APP_ENV["']?\s*[:=]\s*(.*?)\s*$""", text)
+        assert values, "docker-compose.yml must set APP_ENV explicitly"
+        bad = [v for v in values if v.strip("\"'") != PRODUCTION or "$" in v]
+        assert not bad, f"every APP_ENV in docker-compose.yml must be exactly {PRODUCTION!r}: {bad}"
         seed_block = re.search(r"(?ms)^  seed:\s*\n(.*?)(?=^  \S|\Z)", text)
         assert seed_block, "docker-compose.yml needs a `seed` service"
         assert "--anchor-clock" in seed_block.group(1), "the seed service must run --anchor-clock"
@@ -193,12 +200,21 @@ def test_PLAT_1a_default_compose_never_sets_app_env_test_and_seeds_with_anchor_c
     services = doc.get("services") or {}
     assert services, "docker-compose.yml has no services"
     offenders = []
+    not_production = []
     for name, svc in services.items():
         svc = svc or {}
         for key, value in _env_pairs(svc.get("environment")) + _env_file_pairs(svc.get("env_file")):
             if key == "APP_ENV" and TEST_VALUE.match(value):
                 offenders.append(f"{name}: APP_ENV={value}")
+            if key == "APP_ENV" and value != PRODUCTION:
+                not_production.append(f"{name}: APP_ENV={value!r}")
     assert not offenders, f"the default stack must never set APP_ENV=test: {offenders}"
+    assert not not_production, (
+        f"every service setting APP_ENV must set exactly {PRODUCTION!r} (no interpolation): {not_production}"
+    )
+    for name in ("seed", "api"):
+        env = dict(_env_pairs((services.get(name) or {}).get("environment")))
+        assert env.get("APP_ENV") == PRODUCTION, f"{name} must set APP_ENV={PRODUCTION} explicitly: {env}"
 
     assert "seed" in services, f"docker-compose.yml needs a one-shot `seed` service: {sorted(services)}"
     seed_cmd = _command_text(services["seed"] or {})

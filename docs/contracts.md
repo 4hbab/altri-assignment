@@ -18,7 +18,7 @@ Requirement IDs refer to `docs/requirements.md`. Case IDs (RT, API, DB, E2E) ref
   | HTTP | `code` | When |
   |---|---|---|
   | 401 | `unauthenticated` | No or invalid session |
-  | 403 | `forbidden` | The caller can see the team but this action isn't allowed for their role or position (Observer write, non-facilitator advance, non-attendee rating) |
+  | 403 | `forbidden` | The caller can see the team but this action isn't allowed for their role or position (Observer write, non-facilitator advance, non-attendee rating). Also a cross-origin write: a POST/PUT/PATCH/DELETE whose `Origin` is present and not in `allowed_origins`, or whose `Sec-Fetch-Site` is present and not `same-origin`/`none` (INT-14, API-11d), checked before authentication. |
   | 404 | `not_found` | The resource doesn't exist **or** is in a team the caller can't access (INT-8). The body is identical in both cases. |
   | 409 | `conflict` | State conflict (meeting already active, stale advance, rating outside Conclude, already solved) |
   | 415 | `unsupported_media_type` | A state-changing request (POST/PUT/PATCH/DELETE) with a `Content-Type` other than `application/json`, or with a body but no `Content-Type` (INT-14). A bodiless request with no `Content-Type` is accepted. Checked before authentication. |
@@ -117,7 +117,7 @@ def build_report(now: datetime) -> dict    # reads the configured database; READ
 ```
 
 ### `app/seed.py`
-`python -m app.seed` loads `seed.json` idempotently (DB-09) and leaves an existing clock anchor alone (DB-09d). `--anchor-clock` additionally re-anchors the clock to `APP_NOW` without touching data (DB-09e). `--reset` truncates and reloads (including `sessions`, so everyone signs in again), and also re-anchors (DB-09c). `docker-compose.yml` runs the seed as a one-shot `seed` service with `--anchor-clock`, and `api` declares `depends_on: seed: condition: service_completed_successfully`, so every `docker compose up` starts at `APP_NOW`, while `docker compose restart api` keeps the running clock (API-21b). See INT-4.
+`python -m app.seed` loads `seed.json` into a database that does not hold it yet and otherwise changes nothing, so it is idempotent (DB-09) and never resurrects deleted rows (DB-09f); it leaves an existing clock anchor alone (DB-09d). `--anchor-clock` additionally re-anchors the clock to `APP_NOW` without touching data (DB-09e). `--reset` truncates and reloads (including `sessions`, so everyone signs in again), and also re-anchors (DB-09c). `docker-compose.yml` runs the seed as a one-shot `seed` service with `--anchor-clock`, and `api` declares `depends_on: seed: condition: service_completed_successfully`, so every `docker compose up` starts at `APP_NOW`, while `docker compose restart api` keeps the running clock (API-21b). See INT-4.
 
 ### `app/main.py`
 `create_app(settings: Settings | None = None) -> FastAPI`, with `app.config.Settings` (pydantic-settings; fields include `app_env`, `database_url`, `app_now`, `session_secret`, `allowed_origins`). **`app_env` defaults to `"production"`**. Routes under `/api/__test__` are mounted only when `app_env == "test"` (API-24), and `docker-compose.yml` never sets `APP_ENV=test` (PLAT-1a).
@@ -138,9 +138,9 @@ Table and column names are fixed. Constraint names are free. **Every listed colu
 | `scores` | `measurable_id` FK, `week_start` date (**check: ISO day-of-week = 1**), `value` numeric not null; PK(measurable_id, week_start) |
 | `rocks` | `id` PK, `team_id` FK, `title`, `owner_id` FK, `quarter` text (`YYYY-Qn`), `status` ∈ {`on_track`,`off_track`,`complete`} |
 | `milestones` | `id` PK, `rock_id` FK, `title`, `due_date` date, `done` bool |
-| `issues` | `id` PK, `team_id` FK, `title` (non-blank), `owner_id` FK, `priority` int null **check 1..5**, `created_at` timestamptz, `solved_at` timestamptz null, `resolution_note` text null (**check: solved_at and non-blank note both null or both set**), `source_measurable_id` null, `source_week_start` date null (both or neither), `solved_in_meeting_id` null FK meetings; UNIQUE(team_id, id); **FK (team_id, source_measurable_id) → measurables(team_id, id)**; **partial UNIQUE(source_measurable_id, source_week_start) WHERE solved_at IS NULL** |
-| `todos` | `id` PK, `team_id` FK, `title` non-blank, `owner_id` FK, `due_date` date, `done_at` timestamptz null, `created_at` timestamptz, `source_issue_id` null, `created_in_meeting_id` null FK meetings; **FK (team_id, source_issue_id) → issues(team_id, id)** |
-| `meetings` | `id` PK, `team_id` FK, `facilitator_id` FK, `started_at`, `ended_at` null, `section` ∈ {`scorecard`,`ids`,`conclude`}, `section_started_at`; check ended_at ≥ started_at; **partial UNIQUE(team_id) WHERE ended_at IS NULL** |
+| `issues` | `id` PK, `team_id` FK, `title` (non-blank), `owner_id` FK, `priority` int null **check 1..5**, `created_at` timestamptz, `solved_at` timestamptz null, `resolution_note` text null (**check: solved_at and non-blank note both null or both set**), `source_measurable_id` null, `source_week_start` date null (both or neither), `solved_in_meeting_id` null, **FK (team_id, solved_in_meeting_id) → meetings(team_id, id)**; UNIQUE(team_id, id); **FK (team_id, source_measurable_id) → measurables(team_id, id)**; **partial UNIQUE(source_measurable_id, source_week_start) WHERE solved_at IS NULL** |
+| `todos` | `id` PK, `team_id` FK, `title` non-blank, `owner_id` FK, `due_date` date, `done_at` timestamptz null, `created_at` timestamptz, `source_issue_id` null, `created_in_meeting_id` null, **FK (team_id, created_in_meeting_id) → meetings(team_id, id)**; **FK (team_id, source_issue_id) → issues(team_id, id)** |
+| `meetings` | `id` PK, `team_id` FK, `facilitator_id` FK, `started_at`, `ended_at` null, `section` ∈ {`scorecard`,`ids`,`conclude`}, `section_started_at`; check ended_at ≥ started_at; **partial UNIQUE(team_id) WHERE ended_at IS NULL**; UNIQUE(team_id, id) |
 | `meeting_attendees` | `meeting_id` FK, `user_id` FK, `joined_at`; PK(meeting_id, user_id) |
 | `meeting_ratings` | `meeting_id` FK, `user_id` FK, `rating` int **check 1..10**, `updated_at`; **PK(meeting_id, user_id)** |
 | `app_clock` | `id` PK check (id = 1), `base_instant` timestamptz, `wall_anchor` timestamptz (INT-4) |
@@ -305,7 +305,7 @@ The header is a `banner` landmark and shows the signed-in user's name, `team-swi
 
 ### Timers and CSRF
 - The meeting timer and `data-elapsed-ms` re-render at least 4 times a second, so two browsers agree within 1 s (E2E-21, E2E-30).
-- CSRF defence: the session cookie is `SameSite=Lax`, and every state-changing request with a body must have `Content-Type: application/json`; any other type → 415, even with an empty body (INT-14). Same-origin requests need no extra header.
+- CSRF defence (INT-14): the session cookie is `SameSite=Lax`; every state-changing request whose `Origin` is present and not in `allowed_origins`, or whose `Sec-Fetch-Site` is present and not `same-origin`/`none`, → 403 (closes bodiless no-cors POST/DELETE from another localhost port, which is same-site); and every state-changing request with a body must have `Content-Type: application/json`; any other type → 415, even with an empty body. Same-origin requests need no extra header (the browser's own `Origin`/`Sec-Fetch-Site` pass).
 
 ### Test hook (only when built with `NEXT_PUBLIC_APP_ENV=test`)
 `window.__l10Test = { dropRealtime(): void }` closes the open WebSocket as if the network dropped. The client must then reconnect and resnapshot exactly as it would after a real drop (used by E2E-30).

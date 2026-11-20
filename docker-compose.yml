@@ -5,7 +5,8 @@
 #          empty database and re-anchors the clock to APP_NOW on every `up` (INT-4)
 #   api    FastAPI on :8000, started only after `seed` completed successfully
 #   web    Next.js standalone server on :3000
-#   proxy  nginx, the only published port: / -> web, /api (REST + WebSocket) -> api
+#   proxy  nginx, the only published port (127.0.0.1:3000): / -> web, /api (REST + WebSocket), /docs and
+#          /openapi.json -> api
 #
 # This file never enables the test-only /api/__test__ routes: APP_ENV is fixed to production (PLAT-1a).
 # The verification stack layers docker-compose.test.yml on top of it.
@@ -20,7 +21,6 @@ x-backend: &backend
     APP_ENV: production
     DATABASE_URL: postgresql://l10:l10@db:5432/l10
     APP_NOW: ${APP_NOW:-2026-11-11T15:00:00Z}
-    SESSION_SECRET: ${SESSION_SECRET:-local-demo-session-secret-change-me}
     ALLOWED_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
 
 services:
@@ -74,7 +74,7 @@ services:
     volumes:
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
     ports:
-      - "3000:80"
+      - "127.0.0.1:3000:80"   # loopback only: the demo stack is not exposed to the network
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/api/health || exit 1"]
       interval: 3s

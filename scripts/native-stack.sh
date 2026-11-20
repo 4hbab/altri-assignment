@@ -6,10 +6,11 @@
 #   Web          127.0.0.1:3002   Next.js production server (only if frontend/ has been built)
 #   Proxy        localhost:3001   nginx (root nginx.conf, rewritten for localhost): / -> web, /api (+WS) -> API
 #
-# Usage: scripts/native-stack.sh up | down | restart-api | status | web | db
+# Usage: scripts/native-stack.sh up | down | restart-api | restart-proxy | status | web | db
 #   up           start Postgres, migrate, seed (--anchor-clock), start the API; then web + proxy if built
 #   down         stop proxy, web, API and Postgres (data is kept; `up` re-anchors the clock like compose)
 #   restart-api  restart only uvicorn; the DB clock row survives (API-21b)
+#   restart-proxy  regenerate the nginx config from the root nginx.conf and restart nginx
 #   status       show what is running
 #   web          build the frontend for the test stack (NEXT_PUBLIC_APP_ENV=test), then start web + proxy
 #   db           start Postgres only (creates the role and database if needed)
@@ -42,7 +43,6 @@ export APP_ENV=test
 export APP_NOW=${APP_NOW:-2026-11-11T15:00:00Z}
 export DATABASE_URL="postgresql://$DB_USER:$DB_PASS@localhost:$PG_PORT/$DB_NAME"
 export ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-"http://localhost:$PROXY_PORT,http://127.0.0.1:$PROXY_PORT"}
-export SESSION_SECRET=${SESSION_SECRET:-native-test-stack-session-secret-not-for-production}
 export PATH="/root/.local/bin:$PATH"
 
 API_PID="$STATE/api.pid"
@@ -151,7 +151,8 @@ db_down() {
 
 # ------------------------------------------------------------------------------------------ API
 backend_python() {
-  (cd "$BACKEND" && uv sync --frozen --quiet 2>/dev/null) || (cd "$BACKEND" && uv sync --quiet)
+  # --frozen: install exactly uv.lock; never re-resolve or rewrite the lockfile.
+  (cd "$BACKEND" && uv sync --frozen --quiet) >&2
   printf '%s\n' "$BACKEND/.venv/bin/python"
 }
 
@@ -298,6 +299,10 @@ case "${1:-}" in
     stop_pidfile "$API_PID" api
     api_up
     ;;
+  restart-proxy)
+    proxy_down
+    proxy_up
+    ;;
   web)
     web_build
     stop_pidfile "$WEB_PID" web
@@ -306,5 +311,5 @@ case "${1:-}" in
     ;;
   db) db_up ;;
   status) status ;;
-  *) sed -n '2,20p' "$0"; exit 2 ;;
+  *) sed -n '2,21p' "$0"; exit 2 ;;
 esac

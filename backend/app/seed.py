@@ -1,8 +1,9 @@
 """Load seed.json into the database (PLAT-2, INT-4; contracts.md section 2 "app/seed.py").
 
-    python -m app.seed                 insert every seed row that is missing (by seed id); never overwrites
-                                       existing rows, so it is safe to rerun (DB-09). Creates the clock
-                                       anchor at APP_NOW only if there is none (DB-09d).
+    python -m app.seed                 load the seed into a database that does not hold it yet; a seeded
+                                       database is left untouched, so a rerun is safe (DB-09) and never
+                                       resurrects rows a user deleted, e.g. a cleared score (DB-09f).
+                                       Creates the clock anchor at APP_NOW only if there is none (DB-09d).
     python -m app.seed --anchor-clock  what the compose `seed` service runs on every `up`: loads the seed into
                                        an empty database, then re-anchors the clock to APP_NOW. A database
                                        that already holds the seed is left untouched apart from the clock
@@ -248,10 +249,14 @@ def run(mode: str, settings: Settings, seed: dict[str, Any]) -> str:
                 loaded = "" if is_seeded(session, seed) else f"loaded {insert_missing(session, seed)} rows; "
                 clock.anchor(session, settings.app_now)
                 return f"anchor-clock: {loaded}clock anchored at {clock.format_ts(settings.app_now)}"
-            inserted = insert_missing(session, seed)
+            loaded = (
+                "database already seeded, data left untouched"
+                if is_seeded(session, seed)
+                else f"loaded {insert_missing(session, seed)} rows"
+            )
             created = clock.ensure_anchored(session, settings.app_now)
             kept = "clock anchored at APP_NOW" if created else "existing clock anchor kept"
-            return f"seed: inserted {inserted} missing rows; {kept}"
+            return f"seed: {loaded}; {kept}"
     finally:
         engine.dispose()
 

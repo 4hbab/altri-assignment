@@ -171,6 +171,8 @@ class Milestone(Base):
 class Meeting(Base):
     __tablename__ = "meetings"
     __table_args__ = (
+        # Target of the (team_id, *_meeting_id) composite FKs on issues and todos.
+        UniqueConstraint("team_id", "id"),
         CheckConstraint(_in("section", SECTIONS), name="section"),
         CheckConstraint("ended_at >= started_at", name="ended_after_started"),
         Index(
@@ -199,6 +201,8 @@ class Issue(Base):
             ["team_id", "source_measurable_id"],
             ["measurables.team_id", "measurables.id"],
         ),
+        # The meeting an Issue was solved in belongs to the Issue's team (DB-10d).
+        ForeignKeyConstraint(["team_id", "solved_in_meeting_id"], ["meetings.team_id", "meetings.id"]),
         CheckConstraint(f"title {NON_BLANK}", name="title_not_blank"),
         CheckConstraint("priority BETWEEN 1 AND 5", name="priority_range"),
         CheckConstraint(
@@ -229,13 +233,15 @@ class Issue(Base):
     resolution_note: Mapped[str | None] = mapped_column(Text)
     source_measurable_id: Mapped[str | None] = mapped_column(Text)
     source_week_start: Mapped[date | None] = mapped_column(Date)
-    solved_in_meeting_id: Mapped[str | None] = mapped_column(Text, ForeignKey("meetings.id"))
+    solved_in_meeting_id: Mapped[str | None] = mapped_column(Text)
 
 
 class Todo(Base):
     __tablename__ = "todos"
     __table_args__ = (
         ForeignKeyConstraint(["team_id", "source_issue_id"], ["issues.team_id", "issues.id"]),
+        # The meeting a To-Do was created in belongs to the To-Do's team (DB-10d).
+        ForeignKeyConstraint(["team_id", "created_in_meeting_id"], ["meetings.team_id", "meetings.id"]),
         CheckConstraint(f"title {NON_BLANK}", name="title_not_blank"),
         Index(None, "team_id", "due_date"),
     )
@@ -248,7 +254,7 @@ class Todo(Base):
     done_at: Mapped[datetime | None] = mapped_column(TZ)
     created_at: Mapped[datetime] = mapped_column(TZ)
     source_issue_id: Mapped[str | None] = mapped_column(Text)
-    created_in_meeting_id: Mapped[str | None] = mapped_column(Text, ForeignKey("meetings.id"))
+    created_in_meeting_id: Mapped[str | None] = mapped_column(Text)
 
 
 class MeetingAttendee(Base):
