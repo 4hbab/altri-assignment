@@ -8,6 +8,7 @@ Stack: Next.js + TypeScript + shadcn/ui + Tailwind · FastAPI · Postgres.
 ## What's here so far
 | Path | Purpose |
 |---|---|
+| `docs/brief/` | The original assessment brief (docx + Markdown) and starter README (rules report format) |
 | `docs/requirements.md` | Requirements with IDs, our interpretations (INT-*), and the traps planted in the seed data |
 | `docs/verification/` | Verification strategy, test plan (rule/API/DB/report cases), Playwright E2E spec list |
 | `tests/oracle/` | Independent rules oracle and its self-test |

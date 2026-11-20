@@ -37,5 +37,3 @@ playwright/.cache/
 # verify.sh lock
 .verify.lock/
 
-# Local copy of the original assessment brief (not published)
-docs/brief/
