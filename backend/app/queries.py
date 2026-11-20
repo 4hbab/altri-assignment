@@ -1,0 +1,290 @@
+"""Read a team's facts from the database as the inputs the pure rules take (app/domain/rules.py).
+
+The rules report uses these today; the team-page and meeting APIs can reuse them, so a status, rate or order
+is always computed from the same facts by the same function.
+
+Every loader takes `now` and applies the as-of-now reading (INT-2):
+- a To-Do or Issue whose `created_at` is after `now` does not exist yet (filtered in SQL);
+- a `done_at` / `solved_at` after `now` has not happened yet, so the fact carries None;
+- a meeting exists in a summary only once `ended_at <= now`.
+Milestone `done` and scores carry no timestamp, so they are used as stored.
+
+Values are converted to exactly what the domain functions accept: Decimal for numerics (never float),
+UTC-aware datetimes, plain dates. The loaders only SELECT; the caller owns the connection and its transaction.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Collection
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from decimal import Decimal
+
+from sqlalchemy import Connection, select
+
+from .domain.rules import Goal, GoalType, IssueFacts, MilestoneFacts, RockStatus, TodoFacts
+from .domain.time import require_aware
+from .models import (
+    Issue,
+    Measurable,
+    Meeting,
+    MeetingAttendee,
+    MeetingRating,
+    Milestone,
+    Rock,
+    Score,
+    Team,
+    Todo,
+)
+
+# ------------------------------------------------------------------------------------------ conversions
+
+
+def utc(value: datetime) -> datetime:
+    """A database timestamp as a UTC-aware datetime (naive values are refused, never guessed)."""
+    require_aware(value, "timestamp")
+    return value.astimezone(UTC)
+
+
+def happened(value: datetime | None, now: datetime) -> bool:
+    """INT-2: the timestamp exists and is not after `now`."""
+    return value is not None and utc(value) <= now
+
+
+def as_of(value: datetime | None, now: datetime) -> datetime | None:
+    """The timestamp if it has happened by `now`, else None (e.g. a To-Do done after now is not done)."""
+    return utc(value) if value is not None and happened(value, now) else None
+
+
+def exact(value: object, what: str) -> Decimal:
+    """A numeric column as Decimal. A float here would mean an inexact boundary comparison, so refuse it."""
+    if isinstance(value, bool) or not isinstance(value, Decimal | int):
+        raise TypeError(f"{what}: expected a Decimal from the database, got {type(value).__name__}")
+    return value if isinstance(value, Decimal) else Decimal(value)
+
+
+def goal_of(goal_type: str, value: object, low: object, high: object) -> Goal:
+    """The `goal_*` columns of a measurable as a domain Goal (the DB check guarantees the shape)."""
+    kind: GoalType
+    if goal_type == "between":
+        return Goal(type="between", min=exact(low, "goal_min"), max=exact(high, "goal_max"))
+    if goal_type in ("at_least", "at_most", "exactly"):
+        kind = goal_type  # type: ignore[assignment]  # narrowed by the membership test above
+        return Goal(type=kind, value=exact(value, "goal_value"))
+    raise ValueError(f"unknown goal type {goal_type!r}")
+
+
+# ------------------------------------------------------------------------------------------ fact rows
+
+
+@dataclass(frozen=True)
+class MeasurableRow:
+    id: str
+    team_id: str
+    goal: Goal
+
+
+@dataclass(frozen=True)
+class TodoRow:
+    id: str
+    team_id: str
+    due_date: date
+    done_at: datetime | None  # already as of now
+    created_at: datetime
+    created_in_meeting_id: str | None
+
+    @property
+    def facts(self) -> TodoFacts:
+        return TodoFacts(id=self.id, due_date=self.due_date, done_at=self.done_at)
+
+
+@dataclass(frozen=True)
+class IssueRow:
+    id: str
+    team_id: str
+    priority: int | None
+    created_at: datetime
+    solved_at: datetime | None  # already as of now
+    solved_in_meeting_id: str | None
+
+    @property
+    def facts(self) -> IssueFacts:
+        return IssueFacts(id=self.id, priority=self.priority, created_at=self.created_at)
+
+
+@dataclass(frozen=True)
+class RockRow:
+    id: str
+    team_id: str
+    quarter: str
+    status: RockStatus
+    milestones: tuple[MilestoneFacts, ...]
+
+
+@dataclass(frozen=True)
+class MeetingRow:
+    id: str
+    team_id: str
+    started_at: datetime
+    ended_at: datetime
+    attendee_ids: tuple[str, ...]
+    ratings: tuple[int, ...]
+
+
+# ------------------------------------------------------------------------------------------ loaders
+
+
+def load_team_ids(conn: Connection) -> list[str]:
+    """Every team id, sorted as plain strings."""
+    return sorted(conn.execute(select(Team.id)).scalars())
+
+
+def load_measurables(conn: Connection, team_ids: Collection[str]) -> list[MeasurableRow]:
+    rows = conn.execute(
+        select(
+            Measurable.id,
+            Measurable.team_id,
+            Measurable.goal_type,
+            Measurable.goal_value,
+            Measurable.goal_min,
+            Measurable.goal_max,
+        )
+        .where(Measurable.team_id.in_(sorted(team_ids)))
+        .order_by(Measurable.id)
+    )
+    return [
+        MeasurableRow(
+            id=r.id, team_id=r.team_id, goal=goal_of(r.goal_type, r.goal_value, r.goal_min, r.goal_max)
+        )
+        for r in rows
+    ]
+
+
+def load_scores(conn: Connection, team_ids: Collection[str]) -> dict[tuple[str, date], Decimal]:
+    """(measurable_id, week_start) -> value, for every measurable of the given teams."""
+    rows = conn.execute(
+        select(Score.measurable_id, Score.week_start, Score.value)
+        .join(Measurable, Measurable.id == Score.measurable_id)
+        .where(Measurable.team_id.in_(sorted(team_ids)))
+    )
+    return {(r.measurable_id, r.week_start): exact(r.value, "score") for r in rows}
+
+
+def load_todos(conn: Connection, team_ids: Collection[str], now: datetime) -> list[TodoRow]:
+    rows = conn.execute(
+        select(
+            Todo.id, Todo.team_id, Todo.due_date, Todo.done_at, Todo.created_at, Todo.created_in_meeting_id
+        )
+        .where(Todo.team_id.in_(sorted(team_ids)), Todo.created_at <= now)
+        .order_by(Todo.id)
+    )
+    return [
+        TodoRow(
+            id=r.id,
+            team_id=r.team_id,
+            due_date=r.due_date,
+            done_at=as_of(r.done_at, now),
+            created_at=utc(r.created_at),
+            created_in_meeting_id=r.created_in_meeting_id,
+        )
+        for r in rows
+    ]
+
+
+def load_issues(conn: Connection, team_ids: Collection[str], now: datetime) -> list[IssueRow]:
+    rows = conn.execute(
+        select(
+            Issue.id,
+            Issue.team_id,
+            Issue.priority,
+            Issue.created_at,
+            Issue.solved_at,
+            Issue.solved_in_meeting_id,
+        )
+        .where(Issue.team_id.in_(sorted(team_ids)), Issue.created_at <= now)
+        .order_by(Issue.id)
+    )
+    return [
+        IssueRow(
+            id=r.id,
+            team_id=r.team_id,
+            priority=r.priority,
+            created_at=utc(r.created_at),
+            solved_at=as_of(r.solved_at, now),
+            solved_in_meeting_id=r.solved_in_meeting_id,
+        )
+        for r in rows
+    ]
+
+
+def load_rocks(conn: Connection, team_ids: Collection[str], quarter: str | None = None) -> list[RockRow]:
+    """Rocks with their Milestones; only `quarter`'s Rocks when one is given (INT-12)."""
+    stmt = select(Rock.id, Rock.team_id, Rock.quarter, Rock.status).where(Rock.team_id.in_(sorted(team_ids)))
+    if quarter is not None:
+        stmt = stmt.where(Rock.quarter == quarter)
+    rocks = conn.execute(stmt.order_by(Rock.id)).all()
+
+    milestones: dict[str, list[MilestoneFacts]] = defaultdict(list)
+    if rocks:
+        for m in conn.execute(
+            select(Milestone.rock_id, Milestone.due_date, Milestone.done)
+            .where(Milestone.rock_id.in_([r.id for r in rocks]))
+            .order_by(Milestone.due_date, Milestone.id)
+        ):
+            milestones[m.rock_id].append(MilestoneFacts(due_date=m.due_date, done=bool(m.done)))
+
+    return [
+        RockRow(
+            id=r.id,
+            team_id=r.team_id,
+            quarter=r.quarter,
+            status=r.status,
+            milestones=tuple(milestones[r.id]),
+        )
+        for r in rocks
+    ]
+
+
+def load_ended_meetings(conn: Connection, team_ids: Collection[str], now: datetime) -> list[MeetingRow]:
+    """Meetings that have ended by `now` (INT-2), with attendees and submitted ratings.
+
+    Attendance and ratings are kept as stored: the API only accepts them while the meeting runs, so for a
+    meeting that ended by `now` they all happened by `now` too.
+    """
+    meetings = conn.execute(
+        select(Meeting.id, Meeting.team_id, Meeting.started_at, Meeting.ended_at)
+        .where(
+            Meeting.team_id.in_(sorted(team_ids)),
+            Meeting.ended_at.is_not(None),
+            Meeting.ended_at <= now,
+        )
+        .order_by(Meeting.id)
+    ).all()
+    if not meetings:
+        return []
+    ids = [m.id for m in meetings]
+
+    attendees: dict[str, list[str]] = defaultdict(list)
+    for a in conn.execute(
+        select(MeetingAttendee.meeting_id, MeetingAttendee.user_id).where(MeetingAttendee.meeting_id.in_(ids))
+    ):
+        attendees[a.meeting_id].append(a.user_id)
+
+    ratings: dict[str, list[int]] = defaultdict(list)
+    for r in conn.execute(
+        select(MeetingRating.meeting_id, MeetingRating.rating).where(MeetingRating.meeting_id.in_(ids))
+    ):
+        ratings[r.meeting_id].append(int(r.rating))
+
+    return [
+        MeetingRow(
+            id=m.id,
+            team_id=m.team_id,
+            started_at=utc(m.started_at),
+            ended_at=utc(m.ended_at),
+            attendee_ids=tuple(sorted(attendees[m.id])),
+            ratings=tuple(ratings[m.id]),
+        )
+        for m in meetings
+    ]
