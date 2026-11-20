@@ -1,0 +1,17 @@
+{
+  "name": "l10-e2e",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Playwright end-to-end specs (E2E-*) for the Level 10 meeting app. See README.md.",
+  "scripts": {
+    "test": "playwright test",
+    "test:artifact": "E2E_ARTIFACT=1 playwright test --grep @artifact",
+    "typecheck": "tsc --noEmit",
+    "list": "playwright test --list"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "22.20.5",
+    "typescript": "5.9.3"
+  }
+}
