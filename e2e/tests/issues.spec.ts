@@ -3,7 +3,10 @@
  * Default unsolved order on Leadership: i2, i1, i5, i3, i4 (RULE-6).
  */
 import {
+  SYNC,
+  alertMessage,
   expect,
+  expectLive,
   expectRowOrder,
   gotoTeam,
   issueRows,
@@ -13,6 +16,22 @@ import {
   test,
   todosList,
 } from '../fixtures';
+import type { Locator, Page } from '@playwright/test';
+
+/** Escape a literal string for use inside a RegExp. */
+const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** The error envelope's message plus any per-field messages (contracts.md section 1). */
+type ErrorEnvelope = { error: { code: string; message: string; details: unknown } };
+function envelopeMessages(body: ErrorEnvelope): string[] {
+  const out = [body.error.message];
+  if (Array.isArray(body.error.details)) {
+    for (const d of body.error.details as Array<{ message?: unknown }>) {
+      if (typeof d?.message === 'string') out.push(d.message);
+    }
+  }
+  return out.map((m) => m.trim()).filter((m) => m !== '');
+}
 
 test('E2E-11 unsolved Issues are in Issue order with their fields', async ({ page }) => {
   await loginAs(page, 'u2');
@@ -77,6 +96,40 @@ test('E2E-12 create an Issue: title required; owner is the creator; no priority 
   await expect(issueRows(page).filter({ hasText: 'Warehouse Wi-Fi drops' })).toHaveCount(1);
 });
 
+test('E2E-12b an over-long Issue title (201 characters) is refused visibly and nothing is added', async ({ page }) => {
+  await loginAs(page, 'u4'); // Dana Diaz
+  await gotoTeam(page, 'team_lead');
+  await expect(issueRows(page)).toHaveCount(5);
+  const longTitle = 'W'.repeat(201); // contracts.md section 4: titles are 1-200 characters
+
+  // The server's own refusal for this input, so its message is recognised if the UI shows it.
+  // A 422 creates nothing, so this probe does not change the data.
+  const probe = await page.request.post('/api/teams/team_lead/issues', { data: { title: longTitle } });
+  expect(probe.status(), 'POST a 201-character title').toBe(422);
+  const serverMessages = envelopeMessages((await probe.json()) as ErrorEnvelope);
+  expect(serverMessages.length, 'the 422 envelope carries a message').toBeGreaterThan(0);
+  // Either the server's message (in role="alert") or a client-side field message about the length.
+  const errorText = new RegExp(
+    [...serverMessages.map(escapeRegExp), 'at most 200', '200 characters', 'too long'].join('|'),
+    'i',
+  );
+
+  const title = page.getByRole('textbox', { name: 'Issue title' });
+  await title.fill(longTitle);
+  // A maxlength that silently cuts the title to 200 would create a different Issue than typed.
+  await expect(title, 'the title box keeps all 201 characters (no silent truncation)').toHaveValue(longTitle);
+  await page.getByRole('button', { name: 'Add issue' }).click();
+
+  const error: Locator = alertMessage(page, errorText).or(page.getByText(errorText));
+  await expect(error.first()).toBeVisible();
+  await expect(issueRows(page)).toHaveCount(5);
+  await expect(issuesList(page).getByText(/^W{200,}$/)).toHaveCount(0);
+
+  await page.reload();
+  await expect(issueRows(page)).toHaveCount(5);
+  await expect(issuesList(page).getByText(/^W{200,}$/)).toHaveCount(0);
+});
+
 test('E2E-13 setting priority reorders the list (ties: oldest first)', async ({ page }) => {
   await loginAs(page, 'u2');
   await gotoTeam(page, 'team_lead');
@@ -134,6 +187,59 @@ test('E2E-14 solving requires a note; the solved view shows note and solved time
   // Persisted.
   await page.reload();
   await expect(issuesList(page).getByTestId('issue-row-i1')).toHaveCount(0);
+});
+
+test('E2E-14b concurrent solve: the second browser gets the server conflict and the first note is kept', async ({
+  meetingPair,
+}) => {
+  const { facilitator: casey, follower: blake } = meetingPair; // u3 (F), u2 (B), separate contexts
+  await gotoTeam(casey, 'team_lead');
+  await gotoTeam(blake, 'team_lead');
+  await expectLive(casey);
+  await expectLive(blake);
+
+  const openSolve = async (p: Page, note: string): Promise<Locator> => {
+    await issuesList(p).getByTestId('issue-row-i1').getByRole('button', { name: 'Solve', exact: true }).click();
+    const dialog = p.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('textbox', { name: 'Resolution note' }).fill(note);
+    return dialog;
+  };
+  // Both have the Solve dialog for i1 open before either submits.
+  const caseysDialog = await openSolve(casey, 'first');
+  const blakesDialog = await openSolve(blake, 'second');
+
+  // F submits first and wins.
+  await caseysDialog.getByRole('button', { name: 'Solve issue' }).click();
+  await expect(caseysDialog).toBeHidden();
+  await expect(issuesList(casey).getByTestId('issue-row-i1')).toHaveCount(0);
+
+  // The server's conflict message for a second solve (409, contracts.md section 4). A 409
+  // changes nothing, so this probe does not affect the outcome.
+  const probe = await blake.request.post('/api/teams/team_lead/issues/i1/solve', { data: { note: 'probe' } });
+  expect(probe.status(), 'second solve of i1').toBe(409);
+  const conflict = ((await probe.json()) as ErrorEnvelope).error.message.trim();
+  expect(conflict, 'the 409 envelope carries a message').not.toBe('');
+
+  // B's list loses i1 through real time, but B's open dialog (and the typed note) is not
+  // thrown away silently: B can still submit and must be told why it failed.
+  await expect(issuesList(blake).getByTestId('issue-row-i1')).toHaveCount(0, { timeout: SYNC });
+  await expect(blakesDialog).toBeVisible();
+  await expect(blakesDialog.getByRole('textbox', { name: 'Resolution note' })).toHaveValue('second');
+  await blakesDialog.getByRole('button', { name: 'Solve issue' }).click();
+
+  // The refusal is shown with the server's message, and nothing is rolled back into the list.
+  await expect(alertMessage(blake, conflict)).toBeVisible({ timeout: SYNC });
+  await expect(issuesList(blake).getByTestId('issue-row-i1')).toHaveCount(0, { timeout: SYNC });
+
+  // The winner's note is the one kept.
+  await blake.reload();
+  await expect(issuesList(blake).getByTestId('issue-row-i1')).toHaveCount(0);
+  await blake.getByRole('button', { name: 'Solved issues' }).click();
+  const solvedI1 = blake.getByTestId('solved-issues-list').getByTestId('issue-row-i1');
+  await expect(solvedI1).toContainText('Hiring pipeline is slow');
+  await expect(solvedI1).toContainText('first');
+  await expect(solvedI1).not.toContainText('second');
 });
 
 test('E2E-15a add a To-Do from an Issue: owner options, due in 7 days, linked source', async ({ page }) => {

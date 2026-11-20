@@ -195,15 +195,21 @@ export function scoreText(value: string): RegExp {
   return new RegExp(`(^|[^\\d.])${body}([^\\d.]|$)`);
 }
 
-/** Click a score cell, type a value into its editor and press Enter (SC-2). */
+/**
+ * Click a score cell, type a value into its editor and press Enter (SC-2).
+ * `position` clicks a point inside the cell instead of its centre: an off-track cell may
+ * hold its Make it an Issue button ("in or next to" the cell, contracts.md section 5), so
+ * specs that edit an off-track cell click its top-left corner.
+ */
 export async function editScore(
   page: Page,
   measurableId: string,
   week: string,
   editorLabel: string,
   value: string,
+  options: { position?: { x: number; y: number } } = {},
 ): Promise<void> {
-  await scoreCell(page, measurableId, week).click();
+  await scoreCell(page, measurableId, week).click(options.position ? { position: options.position } : undefined);
   const editor = page.getByRole('textbox', { name: editorLabel, exact: true });
   await expect(editor).toBeVisible();
   await editor.fill(value);
@@ -215,13 +221,39 @@ export const issuesList = (page: Page): Locator => page.getByTestId('issues-list
 export const issueRows = (page: Page): Locator => issuesList(page).getByTestId(/^issue-row-/);
 export const todosList = (page: Page): Locator => page.getByTestId('todos-list');
 
-/** Assert the exact row order of a list by the rows' `{prefix}{id}` test ids. */
-export async function expectRowOrder(list: Locator, prefix: string, ids: string[]): Promise<void> {
+/**
+ * Assert the exact row order of a list by the rows' `{prefix}{id}` test ids. The whole
+ * order is read in one snapshot and retried as a unit, so `timeout` (e.g. SYNC for a change
+ * made in another browser) bounds the complete order, not each row separately.
+ */
+export async function expectRowOrder(list: Locator, prefix: string, ids: string[], timeout?: number): Promise<void> {
   const rows = list.getByTestId(new RegExp(`^${prefix}`));
-  await expect(rows).toHaveCount(ids.length);
-  for (const [i, id] of ids.entries()) {
-    await expect(rows.nth(i), `row ${i + 1} of ${prefix}*`).toHaveAttribute('data-testid', `${prefix}${id}`);
-  }
+  await expect
+    .poll(() => rows.evaluateAll((els) => els.map((el) => el.getAttribute('data-testid'))), {
+      timeout,
+      message: `order of ${prefix}* rows`,
+    })
+    .toEqual(ids.map((id) => `${prefix}${id}`));
+}
+
+/**
+ * The `role="status"` message that reports a result, e.g. "Issue created: {title}" or
+ * "Existing Issue: {title}" after Make it an Issue (contracts.md section 5).
+ */
+export const statusMessage = (page: Page, text: string): Locator => page.getByRole('status').filter({ hasText: text });
+
+/**
+ * A `role="alert"` element containing `text`. Always filter by text: Next.js renders an
+ * off-screen route announcer with role="alert", so an unfiltered alert locator can match it.
+ */
+export const alertMessage = (page: Page, text: string | RegExp): Locator =>
+  page.getByRole('alert').filter({ hasText: text });
+
+/** How many visible elements show exactly `text` on the page outside `container`. */
+export async function visibleTextOutside(page: Page, text: string, container: Locator): Promise<number> {
+  const all = await page.getByText(text, { exact: true }).filter({ visible: true }).count();
+  const inside = await container.getByText(text, { exact: true }).filter({ visible: true }).count();
+  return all - inside;
 }
 
 /** The visible label of the selected option of a native <select>. */

@@ -12,10 +12,13 @@ import {
   agendaItem,
   averageText,
   connectionStates,
+  editScore,
   elapsedMs,
   expect,
   expectLive,
+  expectRowOrder,
   expectSection,
+  gotoTeam,
   issuesList,
   joinMeeting,
   loginAs,
@@ -24,9 +27,13 @@ import {
   rate,
   recordConnectionStates,
   scoreCell,
+  scoreText,
   sectionTimer,
   startMeeting,
+  statusMessage,
   test,
+  todosList,
+  visibleTextOutside,
 } from '../fixtures';
 import type { Page } from '@playwright/test';
 
@@ -101,10 +108,11 @@ test('E2E-21 a second browser joins and sees the same section, timer and attende
   await joinMeeting(b, 'u2');
 
   await expectSection(b, 'scorecard');
-  // Read both timers back to back, then compare (text reads can straddle a tick).
-  const ea = await elapsedMs(f);
-  const eb = await elapsedMs(b);
-  expect(Math.abs(ea - eb), `elapsed A=${ea}ms B=${eb}ms`).toBeLessThanOrEqual(2_000);
+  // Read both timers at the same moment, then compare (text reads can straddle a tick).
+  // server_now has millisecond precision (contracts.md section 1), so the browsers agree to
+  // well under a second.
+  const [ea, eb] = await Promise.all([elapsedMs(f), elapsedMs(b)]);
+  expect(Math.abs(ea - eb), `elapsed A=${ea}ms B=${eb}ms`).toBeLessThanOrEqual(1_000);
 
   for (const p of [f, b]) {
     await expect(p.getByTestId('attendee-u3')).toBeVisible({ timeout: SYNC });
@@ -256,13 +264,55 @@ test('E2E-25 Scorecard section highlights the last closed week; Make it an Issue
     );
   }
 
+  const title = 'Avg first response, week of Nov 2';
   await makeIssueButton(b, 'm3', '2026-11-02').click();
+  // MT-10: the Scorecard section reuses the team page's Scorecard section only; the Issues
+  // list belongs to IDS. So before the advance B gets the result message, and the Issue
+  // itself is checked in IDS in both browsers.
+  await expect(statusMessage(b, `Issue created: ${title}`)).toBeVisible();
+  await expectSection(f, 'scorecard');
 
   await advanceTo(f, 'ids');
   await expectSection(b, 'ids', SYNC);
-  const title = 'Avg first response, week of Nov 2';
   await expect(issuesList(f).getByText(title, { exact: true })).toBeVisible({ timeout: SYNC });
   await expect(issuesList(b).getByText(title, { exact: true })).toBeVisible({ timeout: SYNC });
+});
+
+test('E2E-25b same-section sync: a score edit and a priority change reach the facilitator without advancing', async ({
+  meetingPair,
+}) => {
+  const { facilitator: f, follower: b } = meetingPair;
+  await startMeeting(f);
+  await joinMeeting(b, 'u2');
+  await expectSection(b, 'scorecard');
+
+  // Before: m1 / Nov 2 is 8 (goal at least 10), off track, with Make it an Issue.
+  const fCell = scoreCell(f, 'm1', '2026-11-02');
+  await expect(fCell).toHaveAttribute('data-status', 'off_track');
+  await expect(fCell).toHaveText(scoreText('8'));
+  await expect(makeIssueButton(f, 'm1', '2026-11-02')).toBeVisible();
+
+  // B edits it to 12 in the meeting's Scorecard section. The cell is off track, so click its
+  // corner rather than its centre, where the Make it an Issue button may sit.
+  await editScore(b, 'm1', '2026-11-02', 'Score for New deals closed, week of Nov 2', '12', {
+    position: { x: 3, y: 3 },
+  });
+  await expect(scoreCell(b, 'm1', '2026-11-02')).toHaveAttribute('data-status', 'on_track');
+
+  // F sees it within SYNC while both stay in Scorecard (nobody advances).
+  await expect(fCell).toHaveAttribute('data-status', 'on_track', { timeout: SYNC });
+  await expect(makeIssueButton(f, 'm1', '2026-11-02')).toHaveCount(0, { timeout: SYNC });
+  await expect(fCell).toHaveText(scoreText('12'), { timeout: SYNC });
+  await expectSection(f, 'scorecard');
+  await expectSection(b, 'scorecard');
+
+  // IDS: B sets i4 to priority 5; F's list reorders within SYNC (ties: oldest first, RULE-6).
+  await advanceTo(f, 'ids');
+  await expectSection(b, 'ids', SYNC);
+  await expectRowOrder(issuesList(f), 'issue-row-', ['i2', 'i1', 'i5', 'i3', 'i4']);
+  await issuesList(b).getByTestId('issue-row-i4').getByLabel('Priority').selectOption({ label: '5' });
+  await expectRowOrder(issuesList(f), 'issue-row-', ['i4', 'i2', 'i1', 'i5', 'i3'], SYNC);
+  await expectSection(f, 'ids');
 });
 
 test('E2E-26 IDS: add a To-Do and solve an Issue; everyone sees it', async ({ meetingPair }) => {
@@ -299,6 +349,48 @@ test('E2E-26 IDS: add a To-Do and solve an Issue; everyone sees it', async ({ me
   for (const p of [f, b]) {
     await expect(p.getByText('Exec call with account', { exact: true }).first()).toBeVisible({ timeout: SYNC });
   }
+});
+
+test('E2E-26b Conclude stays live: a To-Do added from the team page shows under new To-Dos', async ({
+  meetingPair,
+}) => {
+  const { facilitator: f, follower: b, followerContext } = meetingPair;
+  await startMeeting(f);
+  await joinMeeting(b, 'u2');
+  await advanceTo(f, 'ids');
+  await advanceTo(f, 'conclude');
+  await expectSection(b, 'conclude', SYNC);
+  const title = 'Weekend on-call rota';
+  await expect(f.getByText(title, { exact: true })).toHaveCount(0);
+
+  // B adds a To-Do on i3 from the team page, in a second tab of B's own context.
+  const bTeam = await followerContext.newPage();
+  await gotoTeam(bTeam, 'team_lead');
+  await bTeam.getByTestId('issue-row-i3').getByRole('button', { name: 'Add To-Do' }).click();
+  const dialog = bTeam.getByRole('dialog');
+  await dialog.getByRole('textbox', { name: 'To-Do title' }).fill(title);
+  await dialog.getByLabel('Owner').selectOption({ label: 'Dana Diaz' });
+  await dialog.getByRole('button', { name: 'Create To-Do' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(todosList(bTeam).getByTestId(/^todo-row-/).filter({ hasText: title })).toHaveCount(1);
+
+  // F's Conclude lists it under the meeting's new To-Dos within SYNC. The data change alters
+  // the meeting's todos_created, so the server also sends a `meeting` message (contracts.md
+  // section 4). Counted outside any team `todos-list`, so a refreshed To-Dos section alone
+  // cannot satisfy it.
+  await expect
+    .poll(() => visibleTextOutside(f, title, todosList(f)), {
+      timeout: SYNC,
+      message: `F's Conclude new To-Dos show "${title}"`,
+    })
+    .toBeGreaterThan(0);
+  await expect
+    .poll(() => visibleTextOutside(b, title, todosList(b)), {
+      timeout: SYNC,
+      message: `B's meeting page shows "${title}" under new To-Dos`,
+    })
+    .toBeGreaterThan(0);
+  await expectSection(f, 'conclude');
 });
 
 test('E2E-27 an overrun section shows over time and does not auto-advance', async ({ meetingPair }) => {
@@ -411,9 +503,8 @@ test('E2E-30 reconnect after going offline resnapshots; a late joiner lands in C
   await expectSection(d, 'conclude');
   await expect(sectionTimer(d)).toHaveText(/^\d{2,}:\d{2}$/);
   await expect(sectionTimer(d)).not.toHaveAttribute('data-over-time', 'true');
-  const ef = await elapsedMs(f);
-  const ed = await elapsedMs(d);
-  expect(Math.abs(ef - ed), `elapsed F=${ef}ms D=${ed}ms`).toBeLessThanOrEqual(2_000);
+  const [ef, ed] = await Promise.all([elapsedMs(f), elapsedMs(d)]);
+  expect(Math.abs(ef - ed), `elapsed F=${ef}ms D=${ed}ms`).toBeLessThanOrEqual(1_000);
   await expect(d.getByTestId('meeting-rating')).toHaveText(averageText('8.0'));
 });
 

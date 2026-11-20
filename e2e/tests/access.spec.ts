@@ -31,6 +31,7 @@ test('E2E-01 sign in with the user switcher lands on a team page showing the use
 
 test('E2E-02 team switcher lists only the user’s teams (Admins see every team)', async ({ browser }) => {
   // Each user in their own context, so no session can leak between them.
+  // Option order is asserted exactly (sorted by name), not as a set.
   const cases: Array<{ user: 'u1' | 'u2' | 'u5'; teams: string[] }> = [
     { user: 'u2', teams: ['Leadership', 'Sales'] },
     { user: 'u1', teams: ['Leadership', 'Operations', 'Sales'] },
@@ -46,11 +47,8 @@ test('E2E-02 team switcher lists only the user’s teams (Admins see every team)
         await expect(switcher).toBeVisible();
         // A native <select> labelled "Team" with one option per accessible team.
         await expect(page.getByLabel('Team', { exact: true })).toHaveAttribute('data-testid', 'team-switcher');
-        // The spec lists the set; GET /api/teams sorts by name, so compare as a set.
-        const options = switcher.getByRole('option');
-        await expect(options).toHaveCount(teams.length);
-        const labels = (await options.allTextContents()).map((t) => t.trim()).sort();
-        expect(labels).toEqual([...teams].sort());
+        // Exactly these teams, in this order: GET /api/teams sorts by name (AUTH-2).
+        await expect(switcher.getByRole('option')).toHaveText(teams);
       } finally {
         await context.close();
       }

@@ -14,6 +14,7 @@ import {
   makeIssueButton,
   scoreCell,
   scoreText,
+  statusMessage,
   test,
 } from '../fixtures';
 
@@ -27,12 +28,16 @@ const WEEK_LABELS = [
   'Oct 5', 'Oct 12', 'Oct 19', 'Oct 26', 'Nov 2', 'Nov 9',
 ];
 
+/**
+ * Goal text is pinned by contracts.md section 5 (`measurable-goal-{id}`): "≥ v", "≤ v",
+ * "min–max" (en dash) or "= v", numbers in JavaScript's default formatting (3.0 shows as 3).
+ */
 const LEADERSHIP_MEASURABLES = [
-  { id: 'm1', name: 'New deals closed', owner: 'Blake Brooks', unit: 'count', goalNumbers: ['10'] },
-  { id: 'm2', name: 'Customer churn', owner: 'Casey Cho', unit: '%', goalNumbers: ['3.0'] },
-  { id: 'm3', name: 'Avg first response', owner: 'Dana Diaz', unit: 'hours', goalNumbers: ['2', '4'] },
-  { id: 'm4', name: 'Payroll runs', owner: 'Casey Cho', unit: 'count', goalNumbers: ['1'] },
-  { id: 'm5', name: 'Cash on hand', owner: 'Dana Diaz', unit: '$k', goalNumbers: ['500'] },
+  { id: 'm1', name: 'New deals closed', owner: 'Blake Brooks', unit: 'count', goal: '≥ 10' }, // at_least 10
+  { id: 'm2', name: 'Customer churn', owner: 'Casey Cho', unit: '%', goal: '≤ 3' }, // at_most 3.0
+  { id: 'm3', name: 'Avg first response', owner: 'Dana Diaz', unit: 'hours', goal: '2–4' }, // between 2 and 4
+  { id: 'm4', name: 'Payroll runs', owner: 'Casey Cho', unit: 'count', goal: '= 1' }, // exactly 1
+  { id: 'm5', name: 'Cash on hand', owner: 'Dana Diaz', unit: '$k', goal: '≥ 500' }, // at_least 500
 ];
 
 test('E2E-05 scorecard grid shows 5 measurables x 13 weeks with server statuses', async ({ page }) => {
@@ -70,8 +75,10 @@ test('E2E-05 scorecard grid shows 5 measurables x 13 weeks with server statuses'
     await expect(row).toContainText(m.name);
     await expect(row).toContainText(m.owner);
     await expect(row).toContainText(m.unit);
-    for (const n of m.goalNumbers) await expect(row).toContainText(scoreText(n));
+    // The goal, inside the Measurable's own row, with the exact contract text.
+    await expect(row.getByTestId(`measurable-goal-${m.id}`), `${m.id} goal`).toHaveText(m.goal);
   }
+  await expect(page.getByTestId(/^measurable-goal-/)).toHaveCount(5);
 
   // Exact cells from the spec table.
   const cases: Array<{ m: string; week: string; score: string | null; status: string }> = [
@@ -96,10 +103,24 @@ test('E2E-05 scorecard grid shows 5 measurables x 13 weeks with server statuses'
 test('E2E-06 edit a score inline; it persists and its status is recomputed', async ({ page }) => {
   await loginAs(page, 'u2');
   await gotoTeam(page, 'team_lead');
+  const label = 'Score for New deals closed, week of Nov 9';
   const cell = scoreCell(page, 'm1', '2026-11-09');
   await expect(cell).toHaveAttribute('data-status', 'pending');
 
-  await editScore(page, 'm1', '2026-11-09', 'Score for New deals closed, week of Nov 9', '12');
+  // Escape cancels: the typed 99 is never saved (contracts.md section 5: "Escape cancels").
+  await cell.click();
+  const editor = page.getByRole('textbox', { name: label, exact: true });
+  await expect(editor).toBeVisible();
+  await editor.fill('99');
+  await editor.press('Escape');
+  await expect(editor).toBeHidden();
+  await expect(cell).toHaveAttribute('data-status', 'pending');
+  await expect(cell).not.toHaveText(/\d/);
+  await page.reload();
+  await expect(cell).toHaveAttribute('data-status', 'pending');
+  await expect(cell, 'still empty after a reload: Escape saved nothing').not.toHaveText(/\d/);
+
+  await editScore(page, 'm1', '2026-11-09', label, '12');
   await expect(cell).toHaveText(scoreText('12'));
   await expect(cell).toHaveAttribute('data-status', 'on_track');
 
@@ -107,7 +128,7 @@ test('E2E-06 edit a score inline; it persists and its status is recomputed', asy
   await expect(cell).toHaveText(scoreText('12'));
   await expect(cell).toHaveAttribute('data-status', 'on_track');
 
-  await editScore(page, 'm1', '2026-11-09', 'Score for New deals closed, week of Nov 9', '9');
+  await editScore(page, 'm1', '2026-11-09', label, '9');
   await expect(cell).toHaveText(scoreText('9'));
   await expect(cell).toHaveAttribute('data-status', 'off_track');
 
@@ -141,6 +162,8 @@ test('E2E-08 Make it an Issue creates a linked Issue owned by the clicking user'
 
   await makeIssueButton(page, 'm6', '2026-11-02').click();
 
+  await expect(statusMessage(page, 'Issue created: Qualified leads, week of Nov 2')).toBeVisible({ timeout: SYNC });
+  await expect(statusMessage(page, 'Existing Issue:')).toHaveCount(0);
   const rows = issueRows(page);
   await expect(rows).toHaveCount(2);
   // No priority, so it is listed last, after i8 (priority 3).
@@ -164,8 +187,19 @@ test('E2E-09a Make it an Issue on a cell with an open linked Issue returns it (i
 
   await makeIssueButton(page, 'm1', '2026-11-02').click();
 
-  // No new row; the existing i5 is shown, still owned by Blake Brooks (not the clicker).
+  // The open Issue is returned: a status message names it and its row is highlighted.
+  await expect(statusMessage(page, 'Existing Issue: New deals closed, week of Nov 2')).toBeVisible({
+    timeout: SYNC,
+  });
+  await expect(statusMessage(page, 'Issue created:')).toHaveCount(0);
   const i5 = page.getByTestId('issue-row-i5');
+  await expect(i5).toHaveAttribute('data-highlighted', 'true', { timeout: SYNC });
+  await expect(issueRows(page)).toHaveCount(5, { timeout: SYNC });
+  for (const other of ['i1', 'i2', 'i3', 'i4']) {
+    await expect(page.getByTestId(`issue-row-${other}`)).not.toHaveAttribute('data-highlighted', 'true');
+  }
+
+  // No new row; the existing i5 is shown, still owned by Blake Brooks (not the clicker).
   await expect(i5).toBeVisible();
   await expect(i5).toContainText('New deals closed, week of Nov 2');
   await expect(i5).toContainText('Blake Brooks');
