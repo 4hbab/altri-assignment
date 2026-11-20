@@ -23,14 +23,25 @@ E2E_DIR=e2e
 TEST_COMPOSE_FILE=docker-compose.test.yml
 STACK_UP_CMD=${STACK_UP_CMD:-"docker compose -p l10-verify -f docker-compose.yml -f $TEST_COMPOSE_FILE up -d --build --wait"}
 STACK_DOWN_CMD=${STACK_DOWN_CMD:-"docker compose -p l10-verify -f docker-compose.yml -f $TEST_COMPOSE_FILE down -v"}
+# Test-stack endpoints, exported to every stage (docs/contracts.md section 6). DB/report tests refuse
+# to run unless the database name ends in _test, so a dev database is never truncated.
+export API_URL=${API_URL:-http://localhost:8001}
+export WEB_URL=${WEB_URL:-http://localhost:3001}
+export WEB_ORIGIN=${WEB_ORIGIN:-$WEB_URL}
+export DATABASE_URL=${DATABASE_URL:-postgresql://l10:l10@localhost:5433/l10_test}
+export RESTART_API_CMD=${RESTART_API_CMD:-"docker compose -p l10-verify -f docker-compose.yml -f $TEST_COMPOSE_FILE restart api"}
 # Backend: lint, types, rule + API + DB-constraint tests (uses the test stack's Postgres)
 BACKEND_CMD=${BACKEND_CMD:-"cd $BACKEND_DIR && uv run ruff check . && uv run mypy app && uv run pytest -q"}
 # Frontend: lint, types, unit tests, production build
-FRONTEND_CMD=${FRONTEND_CMD:-"cd $FRONTEND_DIR && npm run lint && npm run typecheck && npm test --if-present && npm run build"}
-# Must RESEED a fresh database, then print the rules report JSON for $APP_NOW. Empty = not implemented yet.
-RULES_REPORT_CMD=${RULES_REPORT_CMD:-""}
+# `npm test` must exist and run Vitest (FE-01..35); a missing script fails instead of silently passing.
+FRONTEND_CMD=${FRONTEND_CMD:-"cd $FRONTEND_DIR && npm ci && npm run lint && npm run typecheck && npm test && npm run build"}
+# Must RESEED a fresh database, then print the rules report JSON for $APP_NOW.
+# The stage is skipped (loudly) until backend/app/rules_report.py exists.
+RULES_REPORT_CMD=${RULES_REPORT_CMD:-"cd $BACKEND_DIR && uv run --quiet python -m app.rules_report --reseed"}
+RULES_REPORT_MODULE=$BACKEND_DIR/app/rules_report.py
 # Playwright against the test stack. --no-install: never let npx fetch a package.
-E2E_CMD=${E2E_CMD:-"cd $E2E_DIR && npx --no-install playwright test"}
+# Installs pinned deps from the lockfile, type-checks the specs (Playwright strips types without checking), runs.
+E2E_CMD=${E2E_CMD:-"cd $E2E_DIR && npm ci && npx --no-install tsc --noEmit && npx --no-install playwright test"}
 DEFAULT_NOW=2026-11-11T15:00:00Z
 # APP_NOW values the report is checked at (docs/verification/test-plan.md, REP-01)
 REPORT_DATES="
@@ -122,6 +133,7 @@ for s in $STAGES; do
       if [ -d "$FRONTEND_DIR" ]; then run frontend "$FRONTEND_CMD"; else skip frontend "$FRONTEND_DIR/ not present"; fi ;;
     report)
       if [ -z "$RULES_REPORT_CMD" ]; then skip report "RULES_REPORT_CMD not set"
+      elif [ ! -f "$RULES_REPORT_MODULE" ]; then skip report "$RULES_REPORT_MODULE not present"
       elif [ $STACK_OK -eq 0 ]; then record report "FAIL (test stack down)"
       else
         ok=1

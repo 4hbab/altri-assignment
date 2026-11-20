@@ -6,8 +6,10 @@ Requirement IDs refer to `docs/requirements.md`. Case IDs (RT, API, DB, E2E) ref
 ## 1. Conventions
 
 - **Ids** are strings. Seed ids are kept (`u1`, `m1`, `t12`). New rows get server-generated ids that are unique and never collide with the seed (e.g. `i_<uuid>`). Clients must not assume a format.
-- **Timestamps** in JSON are ISO 8601 UTC with a `Z` suffix, second precision: `2026-11-11T15:00:00Z`. **Dates** are `YYYY-MM-DD` in company time.
-- **Scores** are JSON numbers. The backend stores them as `numeric`, and they round-trip without float noise (`3.0` → `3.0`, `4.5` → `4.5`).
+- **Timestamps** in JSON are ISO 8601 UTC with a `Z` suffix, second precision: `2026-11-11T15:00:00Z`. Exception: `server_now` (in `MeetingState`, `hello`, `time_sync`) and `GET /api/clock` use **millisecond** precision (`2026-11-11T15:00:00.123Z`), so browsers can agree on timers to well under a second. **Dates** are `YYYY-MM-DD` in company time.
+- **Scores** are JSON numbers. The backend stores them as `numeric(16,4)`, and they round-trip without float noise (`3.0` → `3.0`, `4.5` → `4.5`). Input must be a finite JSON number (not a string, boolean, `NaN` or `Infinity`), with |value| < 10^12 and at most 4 decimal places, else 422.
+- **Request bodies are strict**: unknown fields → 422 (Pydantic `extra="forbid"`), and no type coercion (`"12"` or `true` for a number → 422). Fields the server owns (`owner_id` on Issue create, `due_date`, `done_at`, `created_at`, `team_id`, `user_id`, `solved_at`) can never be set by a client.
+- **Check order**: authentication (401), then team access (404, identical for "other team" and "doesn't exist"), then the resource inside the team (404), then role and position (403), then input (422), then state (409). So an Observer of another team gets 404, never 403 (INT-8).
 - **Errors** always use one envelope:
   ```json
   {"error": {"code": "not_found", "message": "Team not found", "details": null}}
@@ -22,6 +24,8 @@ Requirement IDs refer to `docs/requirements.md`. Case IDs (RT, API, DB, E2E) ref
   | 422 | `validation_error` | Invalid input. `details` is a list of `{field, message}` |
 
   Unmatched routes also return the envelope with `not_found` (a global 404 handler).
+
+- **Concurrency**: every state change is safe under concurrent identical requests. Make it an Issue and meeting start: exactly one 201, the rest 200 or 409 (as specified). Advance with the same `from_section`: exactly one 200, the rest 409. Solve: exactly one 200, the rest 409, and the winner's note is kept. Rating: an upsert, one row per (meeting, user). Join: idempotent, one attendee row. None of these may return 500.
 
 ## 2. Domain functions (pure; unit-tested by RT-*)
 
@@ -112,14 +116,16 @@ def build_report(now: datetime) -> dict    # reads the configured database; READ
 ```
 
 ### `app/seed.py`
-`python -m app.seed` loads `seed.json` idempotently (DB-09) and leaves an existing clock anchor alone (DB-09d). `--reset` truncates and reloads, and also resets the clock anchor to `APP_NOW` (DB-09c).
+`python -m app.seed` loads `seed.json` idempotently (DB-09) and leaves an existing clock anchor alone (DB-09d). `--anchor-clock` additionally re-anchors the clock to `APP_NOW` without touching data (DB-09e). `--reset` truncates and reloads, and also re-anchors (DB-09c). `docker-compose.yml` runs the seed as a one-shot `seed` service with `--anchor-clock` before `api` starts, so every `docker compose up` starts at `APP_NOW`, while `docker compose restart api` keeps the running clock (API-21b). See INT-4.
 
 ### `app/main.py`
-`create_app(settings: Settings | None = None) -> FastAPI`, with `app.config.Settings` (pydantic-settings; fields include `app_env`, `database_url`, `app_now`, `session_secret`, `allowed_origins`). Routes under `/api/__test__` are mounted only when `app_env == "test"` (API-24).
+`create_app(settings: Settings | None = None) -> FastAPI`, with `app.config.Settings` (pydantic-settings; fields include `app_env`, `database_url`, `app_now`, `session_secret`, `allowed_origins`). **`app_env` defaults to `"production"`**. Routes under `/api/__test__` are mounted only when `app_env == "test"` (API-24), and `docker-compose.yml` never sets `APP_ENV=test` (PLAT-1a).
+
+`DATABASE_URL` is a libpq URL (`postgresql://…`). The app adds the SQLAlchemy driver itself (`postgresql+psycopg://`), so the same value works for psycopg in tests and SQLAlchemy in the app.
 
 ## 3. Database schema (names used by the DB-* tests)
 
-Table and column names are fixed. Constraint names are free. Columns not listed are allowed, but must be nullable or have a server default (the DB-* tests insert only the listed columns).
+Table and column names are fixed. Constraint names are free. **Every listed column is NOT NULL unless marked "null"** (DB-20). Columns not listed are allowed, but must be nullable or have a server default (the DB-* tests insert only the listed columns). The schema is created only by Alembic migrations, which must downgrade cleanly and have no autogenerate drift (DB-21).
 
 | Table | Columns (constraints) |
 |---|---|
@@ -137,6 +143,7 @@ Table and column names are fixed. Constraint names are free. Columns not listed 
 | `meeting_attendees` | `meeting_id` FK, `user_id` FK, `joined_at`; PK(meeting_id, user_id) |
 | `meeting_ratings` | `meeting_id` FK, `user_id` FK, `rating` int **check 1..10**, `updated_at`; **PK(meeting_id, user_id)** |
 | `app_clock` | `id` PK check (id = 1), `base_instant` timestamptz, `wall_anchor` timestamptz (INT-4) |
+| `sessions` | `id` PK (random, at least 128 bits, stored hashed or as is), `user_id` FK, `created_at`, `revoked_at` timestamptz null. The `l10_session` cookie carries the session id; sign-out revokes it, so replaying the old cookie gives 401. |
 
 ## 4. REST API
 
@@ -173,8 +180,8 @@ Cell      = {"measurable_id","week_start": date, "value": number|null, "status":
 | Method and path | Body | Response |
 |---|---|---|
 | `GET /api/teams/{t}/issues?status=unsolved` (default) | | `[Issue]` in **Issue order** (RULE-6) |
-| `GET /api/teams/{t}/issues?status=solved` | | `[Issue]`, most recently solved first |
-| `POST /api/teams/{t}/issues` | `{"title", "priority"?: 1..5\|null}` | 201 `Issue`; the owner is the caller |
+| `GET /api/teams/{t}/issues?status=solved` | | `[Issue]`, most recently solved first (ties: id ascending) |
+| `POST /api/teams/{t}/issues` | `{"title", "priority"?: 1..5\|null}` | 201 `Issue`; the owner is the caller (any other field → 422) |
 | `PATCH /api/teams/{t}/issues/{i}` | `{"priority": 1..5\|null}` | 200 `Issue` |
 | `POST /api/teams/{t}/issues/{i}/solve` | `{"note"}` (non-blank) | 200 `Issue`. Already solved → 409 |
 | `POST /api/teams/{t}/issues/{i}/todos` | `{"title", "owner_id"}` | 201 `Todo`: due = today + 7, `source_issue` = this Issue. Allowed on solved Issues. |
@@ -246,9 +253,10 @@ Summary = {"meeting_id","team_id","started_at","ended_at","scorecard_week",
   - An `Origin` that is present but not in `allowed_origins` (exact match, no prefix matching) closes with **4403**. A missing `Origin` is accepted: browsers always send it, so cross-site WebSocket hijacking needs a present, foreign Origin; a non-browser client has to hold a valid session cookie anyway.
 - **Server → client:**
   - `{"type":"hello","server_now","meeting": MeetingState|null}` immediately on connect. This is the snapshot.
-  - `{"type":"meeting","meeting": MeetingState}` after every committed meeting change.
+  - `{"type":"meeting","meeting": MeetingState}` after every committed meeting change, **and** after any data change that alters an active meeting's `issues_solved`, `todos_created` or `ratings` (so Conclude stays live, API-49b).
   - `{"type":"invalidate","resources":["scorecard"|"issues"|"todos"|"rocks", …]}` after every committed data change in the team.
   - `{"type":"time_sync","server_now"}` after a test clock change.
+  - Every message is sent **after** the transaction commits: a client that refetches on receipt sees the change (API-50b). A dead or slow socket never blocks delivery to the others (API-49c).
 - **Client → server:** only `{"type":"ping"}` (answered with `{"type":"pong"}`). Anything else gets `{"type":"error","code":"unsupported"}` and changes nothing. All actions go through REST, so all authorization lives in one place.
 
 ### Test-only (mounted only when `APP_ENV=test`)
@@ -273,6 +281,9 @@ The header is a `banner` landmark and shows the signed-in user's name, `team-swi
 ### Accessible names (used by E2E-*; the `data-testid` list is in `docs/verification/e2e-spec-list.md`)
 | Control | Accessible name / text |
 |---|---|
+| Goal | `measurable-goal-{id}` with text exactly **"≥ {value}"**, **"≤ {value}"**, **"{min}–{max}"** (en dash) or **"= {value}"**. Numbers use JavaScript's default formatting (`3.0` shows as `3`). |
+| Make it an Issue result | A `role="status"` message: **"Issue created: {title}"** for a new Issue, or **"Existing Issue: {title}"** when the open one is returned. That row also gets `data-highlighted="true"`. |
+| Errors | A server refusal (409/422/403) is shown in a `role="alert"` element with the server's message, and any optimistic change is rolled back. |
 | Scorecard grid | A `table`: one `columnheader` per week named **"{Mon D}"** (e.g. "Aug 17" … "Nov 9"), one `row` per Measurable showing name, owner, goal and unit. In the meeting Scorecard section, the last closed week's column header has `aria-current="date"`. |
 | Dates | Displayed as **"{Mon D}"** (e.g. due "Nov 18"); year and time of day are optional extras. |
 | Connection | `connection-status` is rendered on both the team page and the meeting page. |
