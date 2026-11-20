@@ -1,0 +1,838 @@
+"""Database constraints reject invalid data on their own (PLAT-6). DB-01..DB-11 plus DB-12..DB-19.
+
+Every statement goes straight to Postgres through psycopg 3, bypassing the app. Each test runs inside a
+transaction that is rolled back (see conftest.py). Each negative case is paired with a passing control that
+differs only in the offending field, so a test cannot pass because some unrelated constraint fired.
+Schema contract: docs/contracts.md section 3 (table and column names fixed; constraint names free).
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from psycopg.errors import (
+    CheckViolation,
+    ForeignKeyViolation,
+    InvalidTextRepresentation,
+    NotNullViolation,
+    UniqueViolation,
+)
+
+pytestmark = pytest.mark.db
+
+# Same values as this folder's conftest.py (not imported: several `conftest` modules share that name).
+SEED_NOW = "2026-11-11T15:00:00Z"
+T0 = datetime(2026, 11, 11, 15, 0, 0, tzinfo=UTC)
+T1 = datetime(2026, 11, 11, 16, 0, 0, tzinfo=UTC)
+MONDAY = date(2026, 11, 2)
+
+ENUM_REJECTED = (CheckViolation, InvalidTextRepresentation)  # CHECK constraint or a Postgres enum type
+MISSING = "does_not_exist_dbt"
+
+
+def utc(ts: str) -> datetime:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+def unsolved_count(db: Any, measurable_id: str, week: date) -> int:
+    row = db.execute(
+        "SELECT count(*) FROM issues"
+        " WHERE source_measurable_id = %s AND source_week_start = %s AND solved_at IS NULL",
+        [measurable_id, week],
+    ).fetchone()
+    return int(row[0])
+
+
+# ================================================================ DB-01 / DB-02: one unsolved Issue per cell
+
+
+def test_DB_01_second_unsolved_issue_for_same_measurable_week_is_rejected(rows, rejects, accepts) -> None:
+    with accepts():
+        rows.linked_issue()
+    with rejects(UniqueViolation):
+        rows.linked_issue()
+
+
+def test_DB_01b_other_week_other_measurable_and_unlinked_issues_are_allowed(db, rows, world, accepts) -> None:
+    with accepts():
+        rows.linked_issue()
+        rows.linked_issue(source_week_start=date(2026, 10, 26))  # same measurable, other week
+        rows.linked_issue(team_id=world.team_b, source_measurable_id=world.measurable_b)  # other measurable
+        rows.issue()  # unlinked (NULL source) x3
+        rows.issue()
+        rows.issue()
+    assert unsolved_count(db, world.measurable_a, MONDAY) == 1
+
+
+def test_DB_01c_on_conflict_uses_the_partial_unique_index_as_arbiter(db, rows, world) -> None:
+    # The app's Make it an Issue is INSERT ... ON CONFLICT on this index (RULE-8). The index must be
+    # inferable from exactly this conflict target and predicate, or Postgres raises instead of DO NOTHING.
+    sql = """
+        INSERT INTO issues (id, team_id, title, owner_id, priority, created_at, solved_at, resolution_note,
+                            source_measurable_id, source_week_start, solved_in_meeting_id)
+        VALUES (%s, %s, 'DB test issue', %s, NULL, %s, NULL, NULL, %s, %s, NULL)
+        ON CONFLICT (source_measurable_id, source_week_start) WHERE solved_at IS NULL DO NOTHING
+        RETURNING id
+    """
+    first, second = world.new_id("i"), world.new_id("i")
+    args = [world.team_a, world.member, T0, world.measurable_a, MONDAY]
+    assert db.execute(sql, [first, *args]).fetchone() == (first,)
+    assert db.execute(sql, [second, *args]).fetchone() is None
+    assert unsolved_count(db, world.measurable_a, MONDAY) == 1
+
+
+def test_DB_01d_reopening_a_solved_issue_while_another_is_unsolved_is_rejected(
+    db, rows, rejects, accepts
+) -> None:
+    with accepts():
+        old = rows.linked_issue()
+        rows.solve(old)
+        rows.linked_issue()
+    with rejects(UniqueViolation):
+        db.execute("UPDATE issues SET solved_at = NULL, resolution_note = NULL WHERE id = %s", [old])
+
+
+def test_DB_02_new_unsolved_issue_after_the_linked_one_is_solved_is_allowed(db, rows, world, accepts) -> None:
+    with accepts():
+        first = rows.linked_issue()
+        rows.solve(first)
+        second = rows.linked_issue()  # i6 pattern: solved link does not block a new one
+        rows.solve(second)
+        rows.linked_issue()  # and again: several solved ones can coexist
+    total = db.execute(
+        "SELECT count(*) FROM issues WHERE source_measurable_id = %s AND source_week_start = %s",
+        [world.measurable_a, MONDAY],
+    ).fetchone()[0]
+    assert total == 3
+    assert unsolved_count(db, world.measurable_a, MONDAY) == 1
+
+
+# ================================================================ DB-03: one active meeting per team
+
+
+def test_DB_03_second_active_meeting_for_the_same_team_is_rejected(rows, rejects, accepts) -> None:
+    with accepts():
+        rows.meeting()
+    with rejects(UniqueViolation):
+        rows.meeting()
+
+
+def test_DB_03b_ended_meetings_and_other_teams_do_not_block(db, rows, world, rejects, accepts) -> None:
+    with accepts():
+        rows.meeting(ended_at=T1)  # a second ended meeting (world has one already)
+        active = rows.meeting()
+        rows.meeting(team_id=world.team_b)  # active in another team
+    with accepts():
+        db.execute("UPDATE meetings SET ended_at = %s WHERE id = %s", [T1, active])
+        rows.meeting()  # once ended, a new one may start
+    with rejects(UniqueViolation):
+        db.execute("UPDATE meetings SET ended_at = NULL WHERE id = %s", [active])  # re-activating the old one
+
+
+# ================================================================ DB-04: priority 1..5, rating 1..10
+
+
+@pytest.mark.parametrize("priority", [0, 6, -1, 100])
+def test_DB_04_issue_priority_outside_1_to_5_is_rejected(rows, rejects, priority: int) -> None:
+    with rejects(CheckViolation):
+        rows.issue(priority=priority)
+
+
+@pytest.mark.parametrize("priority", [1, 2, 3, 4, 5, None])
+def test_DB_04b_issue_priority_1_to_5_or_null_is_allowed(rows, accepts, priority: int | None) -> None:
+    with accepts():
+        rows.issue(priority=priority)
+
+
+def test_DB_04c_priority_update_out_of_range_is_rejected(db, world, rejects) -> None:
+    with rejects(CheckViolation):
+        db.execute("UPDATE issues SET priority = 6 WHERE id = %s", [world.issue_a])
+
+
+@pytest.mark.parametrize("rating", [0, 11, -1])
+def test_DB_04d_rating_outside_1_to_10_is_rejected(rows, rejects, rating: int) -> None:
+    with rejects(CheckViolation):
+        rows.rating(rating=rating)
+
+
+@pytest.mark.parametrize("rating", [1, 10])
+def test_DB_04e_rating_boundaries_are_allowed(rows, accepts, rating: int) -> None:
+    with accepts():
+        rows.rating(rating=rating)
+
+
+def test_DB_04f_rating_update_out_of_range_is_rejected(db, rows, world, accepts, rejects) -> None:
+    with accepts():
+        rows.rating()
+    with rejects(CheckViolation):
+        db.execute(
+            "UPDATE meeting_ratings SET rating = 11 WHERE meeting_id = %s AND user_id = %s",
+            [world.meeting_a, world.member],
+        )
+
+
+# ================================================================ DB-05: scores
+
+
+@pytest.mark.parametrize(
+    "week_start",
+    [date(2026, 11, 3), date(2026, 11, 8), date(2026, 11, 1), date(2026, 11, 7)],
+    ids=["tuesday", "sunday", "dst-sunday", "saturday"],
+)
+def test_DB_05_score_week_start_must_be_a_monday(rows, rejects, accepts, week_start: date) -> None:
+    with accepts():
+        rows.score(week_start=MONDAY)
+    with rejects(CheckViolation):
+        rows.score(week_start=week_start)
+
+
+def test_DB_05_duplicate_score_for_measurable_week_is_rejected(rows, rejects, accepts) -> None:
+    with accepts():
+        rows.score()
+        rows.score(week_start=date(2026, 10, 26))
+    with rejects(UniqueViolation):
+        rows.score(value=Decimal(3))
+
+
+def test_DB_05b_score_value_is_required(rows, rejects) -> None:
+    with rejects(NotNullViolation):
+        rows.score(value=None)
+
+
+def test_DB_05c_score_values_round_trip_without_float_noise(db, rows, world, accepts) -> None:
+    with accepts():
+        rows.score(value=Decimal("3.0"))
+        rows.score(week_start=date(2026, 10, 26), value=Decimal("4.5"))
+        rows.score(week_start=date(2026, 10, 19), value=Decimal("-2.25"))
+    got = dict(
+        db.execute("SELECT week_start, value FROM scores WHERE measurable_id = %s", [world.measurable_a])
+    )
+    assert got == {
+        MONDAY: Decimal("3.0"),
+        date(2026, 10, 26): Decimal("4.5"),
+        date(2026, 10, 19): Decimal("-2.25"),
+    }
+    assert all(isinstance(v, Decimal) for v in got.values()), "scores must be numeric, not float"
+
+
+# ================================================================ DB-06: solved <=> note
+
+
+@pytest.mark.parametrize(
+    ("solved_at", "note"),
+    [
+        (T1, None),  # solved without a note
+        (None, "A note"),  # a note without being solved
+        (T1, ""),  # solved with an empty note
+        (T1, "   "),  # solved with a blank note
+    ],
+    ids=["solved-no-note", "note-not-solved", "empty-note", "blank-note"],
+)
+def test_DB_06_solved_at_and_note_must_be_set_together(rows, rejects, accepts, solved_at, note) -> None:
+    with accepts():
+        rows.issue(solved_at=T1, resolution_note="Fixed it.")
+    with rejects(CheckViolation):
+        rows.issue(solved_at=solved_at, resolution_note=note)
+
+
+def test_DB_06b_solving_by_update_without_note_is_rejected(rows, world, rejects) -> None:
+    with rejects(CheckViolation):
+        rows.solve(world.issue_a, note=None)
+    with rejects(CheckViolation):
+        rows.solve(world.issue_a, note=" ")
+
+
+# ================================================================ DB-07: foreign keys
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"team_id": MISSING},
+        {"owner_id": MISSING},
+        {"source_issue_id": MISSING},
+        {"created_in_meeting_id": MISSING},
+    ],
+    ids=["team", "owner", "source_issue", "created_in_meeting"],
+)
+def test_DB_07_todo_with_dangling_reference_is_rejected(
+    rows, rejects, accepts, override: dict[str, Any]
+) -> None:
+    with accepts():
+        rows.todo()
+    with rejects(ForeignKeyViolation):
+        rows.todo(**override)
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"team_id": MISSING},
+        {"owner_id": MISSING},
+        {"source_measurable_id": MISSING, "source_week_start": MONDAY},
+        {"solved_in_meeting_id": MISSING, "solved_at": T1, "resolution_note": "Fixed it."},
+    ],
+    ids=["team", "owner", "source_measurable", "solved_in_meeting"],
+)
+def test_DB_07_issue_with_dangling_reference_is_rejected(
+    rows, rejects, accepts, override: dict[str, Any]
+) -> None:
+    with accepts():
+        rows.issue()
+    with rejects(ForeignKeyViolation):
+        rows.issue(**override)
+
+
+@pytest.mark.parametrize(
+    ("kind", "override"),
+    [
+        ("score", {"measurable_id": MISSING}),
+        ("measurable", {"team_id": MISSING}),
+        ("measurable", {"owner_id": MISSING}),
+        ("rock", {"team_id": MISSING}),
+        ("rock", {"owner_id": MISSING}),
+        ("milestone", {"rock_id": MISSING}),
+        ("membership", {"user_id": MISSING}),
+        ("membership", {"team_id": MISSING}),
+        ("meeting", {"team_id": MISSING}),
+        ("meeting", {"facilitator_id": MISSING}),
+        ("attendee", {"meeting_id": MISSING}),
+        ("attendee", {"user_id": MISSING}),
+        ("rating", {"meeting_id": MISSING}),
+        ("rating", {"user_id": MISSING}),
+    ],
+    ids=lambda v: v if isinstance(v, str) else next(iter(v)),
+)
+def test_DB_07b_other_dangling_references_are_rejected(
+    db, rows, world, rejects, accepts, kind, override
+) -> None:
+    valid: dict[str, dict[str, Any]] = {
+        "meeting": {"team_id": world.team_b},  # team_a's slot is free too, but keep the control independent
+        "membership": {"user_id": world.admin},  # admin is not yet a member of team_a
+    }
+    insert = getattr(rows, kind)
+    with accepts():
+        insert(**valid.get(kind, {}))
+    if kind == "meeting":
+        db.execute("UPDATE meetings SET ended_at = %s WHERE team_id = %s", [T1, world.team_b])
+    with rejects(ForeignKeyViolation):
+        insert(**{**valid.get(kind, {}), **override})
+
+
+def test_DB_07c_team_with_dangling_company_is_rejected(db, rejects) -> None:
+    with rejects(ForeignKeyViolation):
+        db.execute("INSERT INTO teams (id, company_id, name) VALUES ('team_dbt_x', %s, 'X')", [MISSING])
+
+
+# ================================================================ DB-08: enums
+
+
+@pytest.mark.parametrize(
+    ("table", "column", "bad", "good"),
+    [
+        ("users", "role", "superuser", "observer"),
+        ("users", "role", "Admin", "admin"),
+        ("users", "role", "", "team_member"),
+        ("measurables", "goal_type", "greater_than", "at_least"),
+        ("rocks", "status", "blocked", "complete"),
+        ("rocks", "status", "on-track", "off_track"),
+        ("meetings", "section", "headlines", "ids"),
+    ],
+    ids=[
+        "role-superuser",
+        "role-case",
+        "role-empty",
+        "goal-type",
+        "rock-status",
+        "rock-status-dash",
+        "section",
+    ],
+)
+def test_DB_08_unknown_enum_value_is_rejected(
+    db, rows, world, rejects, accepts, table, column, bad, good
+) -> None:
+    # The value is a SQL literal (not a parameter) so a Postgres enum type reports 22P02, not a type mismatch.
+    def insert(value: str) -> None:
+        nid = world.new_id("x")
+        if table == "users":
+            db.execute(
+                f"INSERT INTO users (id, name, email, role) VALUES (%s, 'X', %s, '{value}')",
+                [nid, f"{nid}@dbt.test"],
+            )
+        elif table == "measurables":
+            db.execute(
+                "INSERT INTO measurables"
+                " (id, team_id, name, owner_id, unit, goal_type, goal_value, goal_min, goal_max)"
+                f" VALUES (%s, %s, 'X', %s, 'count', '{value}', 10, NULL, NULL)",
+                [nid, world.team_a, world.member],
+            )
+        elif table == "rocks":
+            db.execute(
+                "INSERT INTO rocks (id, team_id, title, owner_id, quarter, status)"
+                f" VALUES (%s, %s, 'X', %s, '2026-Q4', '{value}')",
+                [nid, world.team_a, world.member],
+            )
+        else:
+            db.execute(
+                "INSERT INTO meetings"
+                " (id, team_id, facilitator_id, started_at, ended_at, section, section_started_at)"
+                f" VALUES (%s, %s, %s, %s, %s, '{value}', %s)",
+                [nid, world.team_b, world.member, T0, T1, T0],
+            )
+
+    with accepts():
+        insert(good)
+    with rejects(*ENUM_REJECTED):
+        insert(bad)
+
+
+@pytest.mark.parametrize("value", ["admin", "team_member", "observer"])
+def test_DB_08b_every_contract_role_is_accepted(rows, accepts, value: str) -> None:
+    with accepts():
+        rows.user(role=value)
+
+
+@pytest.mark.parametrize("value", ["on_track", "off_track", "complete"])
+def test_DB_08c_every_contract_rock_status_is_accepted(rows, accepts, value: str) -> None:
+    with accepts():
+        rows.rock(status=value)
+
+
+@pytest.mark.parametrize("value", ["scorecard", "ids", "conclude"])
+def test_DB_08d_every_contract_section_is_accepted(rows, world, accepts, value: str) -> None:
+    with accepts():
+        rows.meeting(section=value, ended_at=T1)
+
+
+# ================================================================ DB-09: idempotent seed (PLAT-2)
+
+KEYS_SQL = {
+    "companies": "SELECT id FROM companies",
+    "teams": "SELECT id FROM teams",
+    "users": "SELECT id FROM users",
+    "memberships": "SELECT user_id, team_id FROM memberships",
+    "measurables": "SELECT id FROM measurables",
+    "scores": "SELECT measurable_id, week_start::text FROM scores",
+    "rocks": "SELECT id FROM rocks",
+    "milestones": "SELECT id FROM milestones",
+    "issues": "SELECT id FROM issues",
+    "todos": "SELECT id FROM todos",
+    "meetings": "SELECT id FROM meetings",
+    "meeting_attendees": "SELECT meeting_id, user_id FROM meeting_attendees",
+    "meeting_ratings": "SELECT meeting_id, user_id FROM meeting_ratings",
+    "app_clock": "SELECT id FROM app_clock",
+}
+
+
+def snapshot(conn: Any) -> dict[str, list[tuple[Any, ...]]]:
+    return {table: sorted(tuple(r) for r in conn.execute(sql).fetchall()) for table, sql in KEYS_SQL.items()}
+
+
+def expected_keys(seed: dict[str, Any]) -> dict[str, list[tuple[Any, ...]]]:
+    ids = lambda key: sorted((r["id"],) for r in seed[key])  # noqa: E731
+    return {
+        "companies": [(seed["company"]["id"],)],
+        "teams": ids("teams"),
+        "users": ids("users"),
+        "memberships": sorted((m["user_id"], m["team_id"]) for m in seed["memberships"]),
+        "measurables": ids("measurables"),
+        "scores": sorted((s["measurable_id"], s["week_start"]) for s in seed["scores"]),
+        "rocks": ids("rocks"),
+        "milestones": ids("milestones"),
+        "issues": ids("issues"),
+        "todos": ids("todos"),
+        "meetings": ids("meetings"),
+        "meeting_attendees": sorted((mt["id"], u) for mt in seed["meetings"] for u in mt["attendee_ids"]),
+        "meeting_ratings": sorted((mt["id"], r["user_id"]) for mt in seed["meetings"] for r in mt["ratings"]),
+        "app_clock": [(1,)],
+    }
+
+
+def test_DB_09_seed_script_run_twice_keeps_counts_and_ids(run_seed, autocommit_conn, seed_data) -> None:
+    run_seed("--reset")  # known baseline: exactly the seed
+    run_seed()
+    first = snapshot(autocommit_conn)
+    run_seed()  # rerun must not fail, duplicate or renumber anything
+    second = snapshot(autocommit_conn)
+    expected = expected_keys(seed_data)
+    assert first == second, "second seed run changed the data"
+    for table in KEYS_SQL:
+        assert len(second[table]) == len(expected[table]), f"{table}: row count"
+        assert second[table] == expected[table], f"{table}: ids differ from seed.json"
+
+
+def _num(v: Any) -> Decimal | None:
+    return None if v is None else Decimal(str(v))
+
+
+def _ts(v: str | None) -> datetime | None:
+    return None if v is None else utc(v)
+
+
+def test_DB_09b_seed_values_round_trip(run_seed, autocommit_conn, seed_data) -> None:
+    run_seed("--reset")
+    q = autocommit_conn.execute
+    s = seed_data
+
+    assert q("SELECT id, name, timezone FROM companies").fetchall() == [
+        (s["company"]["id"], s["company"]["name"], s["company"]["timezone"])
+    ]
+    assert sorted(q("SELECT id, company_id, name FROM teams").fetchall()) == sorted(
+        (t["id"], s["company"]["id"], t["name"]) for t in s["teams"]
+    )
+    assert sorted(q("SELECT id, name, email, role::text FROM users").fetchall()) == sorted(
+        (u["id"], u["name"], u["email"], u["role"]) for u in s["users"]
+    )
+
+    got = sorted(
+        q(
+            "SELECT id, team_id, name, owner_id, unit, goal_type::text, goal_value, goal_min, goal_max"
+            " FROM measurables"
+        ).fetchall()
+    )
+    want = sorted(
+        (
+            m["id"],
+            m["team_id"],
+            m["name"],
+            m["owner_id"],
+            m["unit"],
+            m["goal"]["type"],
+            _num(m["goal"].get("value")),
+            _num(m["goal"].get("min")),
+            _num(m["goal"].get("max")),
+        )
+        for m in s["measurables"]
+    )
+    assert got == want
+
+    got_scores = {(m, w): v for m, w, v in q("SELECT measurable_id, week_start, value FROM scores")}
+    assert got_scores == {
+        (x["measurable_id"], date.fromisoformat(x["week_start"])): _num(x["value"]) for x in s["scores"]
+    }
+    assert all(isinstance(v, Decimal) for v in got_scores.values())
+
+    assert sorted(
+        q("SELECT id, team_id, title, owner_id, quarter, status::text FROM rocks").fetchall()
+    ) == sorted(
+        (r["id"], r["team_id"], r["title"], r["owner_id"], r["quarter"], r["status"]) for r in s["rocks"]
+    )
+    assert sorted(q("SELECT id, rock_id, title, due_date, done FROM milestones").fetchall()) == sorted(
+        (m["id"], m["rock_id"], m["title"], date.fromisoformat(m["due_date"]), m["done"])
+        for m in s["milestones"]
+    )
+
+    got_issues = sorted(
+        q(
+            "SELECT id, team_id, title, owner_id, priority, created_at, solved_at, resolution_note,"
+            " source_measurable_id, source_week_start FROM issues"
+        ).fetchall()
+    )
+    want_issues = sorted(
+        (
+            i["id"],
+            i["team_id"],
+            i["title"],
+            i["owner_id"],
+            i["priority"],
+            _ts(i["created_at"]),
+            _ts(i["solved_at"]),
+            i["resolution_note"],
+            (i["source"] or {}).get("measurable_id"),
+            date.fromisoformat(i["source"]["week_start"]) if i["source"] else None,
+        )
+        for i in s["issues"]
+    )
+    assert got_issues == want_issues
+
+    got_todos = sorted(
+        q(
+            "SELECT id, team_id, title, owner_id, due_date, done_at, created_at, source_issue_id FROM todos"
+        ).fetchall()
+    )
+    want_todos = sorted(
+        (
+            t["id"],
+            t["team_id"],
+            t["title"],
+            t["owner_id"],
+            date.fromisoformat(t["due_date"]),
+            _ts(t["done_at"]),
+            _ts(t["created_at"]),
+            t["source_issue_id"],
+        )
+        for t in s["todos"]
+    )
+    assert got_todos == want_todos
+
+    assert sorted(
+        q("SELECT id, team_id, facilitator_id, started_at, ended_at FROM meetings").fetchall()
+    ) == sorted(
+        (m["id"], m["team_id"], m["facilitator_id"], _ts(m["started_at"]), _ts(m["ended_at"]))
+        for m in s["meetings"]
+    )
+    assert sorted(q("SELECT meeting_id, user_id, rating FROM meeting_ratings").fetchall()) == sorted(
+        (m["id"], r["user_id"], r["rating"]) for m in s["meetings"] for r in m["ratings"]
+    )
+
+
+def _clock_base(conn: Any) -> datetime:
+    rows = conn.execute("SELECT base_instant FROM app_clock").fetchall()
+    assert len(rows) == 1, f"app_clock must hold exactly one row, has {len(rows)}"
+    return rows[0][0]
+
+
+def test_DB_09c_reset_pins_the_clock_anchor_to_app_now(run_seed, autocommit_conn) -> None:
+    try:
+        run_seed("--reset", app_now="2026-11-16T06:00:00Z")
+        assert _clock_base(autocommit_conn) == utc("2026-11-16T06:00:00Z")
+    finally:
+        run_seed("--reset")
+    assert _clock_base(autocommit_conn) == utc(SEED_NOW)
+
+
+def test_DB_09d_plain_seed_rerun_keeps_the_clock_anchor(run_seed, autocommit_conn) -> None:
+    # INT-4: the anchor "survives restarts". A deploy reruns the plain seed on every start, so only
+    # --reset may move it (contracts.md section 2, app/seed.py).
+    try:
+        run_seed("--reset", app_now="2026-11-16T06:00:00Z")
+        run_seed(app_now=SEED_NOW)
+        assert _clock_base(autocommit_conn) == utc("2026-11-16T06:00:00Z")
+    finally:
+        run_seed("--reset")
+
+
+# ================================================================ DB-10: cross-team composite FKs
+
+
+def test_DB_10_todo_source_issue_must_be_in_the_same_team(rows, world, rejects, accepts) -> None:
+    with accepts():
+        rows.todo(team_id=world.team_a, source_issue_id=world.issue_a)
+    with rejects(ForeignKeyViolation):
+        rows.todo(team_id=world.team_b, source_issue_id=world.issue_a)
+
+
+def test_DB_10_issue_source_measurable_must_be_in_the_same_team(rows, world, rejects, accepts) -> None:
+    # Different weeks, so the one-unsolved-per-(measurable, week) index cannot fire before the FK does.
+    with accepts():
+        rows.linked_issue(
+            team_id=world.team_a,
+            source_measurable_id=world.measurable_a,
+            source_week_start=date(2026, 10, 26),
+        )
+    with rejects(ForeignKeyViolation):
+        rows.linked_issue(team_id=world.team_b, source_measurable_id=world.measurable_a)
+
+
+def test_DB_10b_moving_a_linked_row_to_another_team_is_rejected(db, rows, world, rejects, accepts) -> None:
+    with accepts():
+        todo = rows.todo(source_issue_id=world.issue_a)
+        issue = rows.linked_issue()
+    with rejects(ForeignKeyViolation):
+        db.execute("UPDATE todos SET team_id = %s WHERE id = %s", [world.team_b, todo])
+    with rejects(ForeignKeyViolation):
+        db.execute("UPDATE issues SET team_id = %s WHERE id = %s", [world.team_b, issue])
+
+
+def test_DB_10c_seed_rows_from_the_plan(db, rejects, accepts) -> None:
+    # The literal plan rows: To-Do in team_sales sourced from i1 (team_lead);
+    # Issue in team_ops sourced from m1 (team_lead).
+    present = db.execute(
+        "SELECT (SELECT count(*) FROM teams WHERE id IN ('team_lead', 'team_sales', 'team_ops')),"
+        "       (SELECT team_id FROM issues WHERE id = 'i1'),"
+        "       (SELECT team_id FROM measurables WHERE id = 'm1'),"
+        "       (SELECT count(*) FROM users WHERE id IN ('u3', 'u6', 'u8'))"
+    ).fetchone()
+    assert tuple(present) == (3, "team_lead", "team_lead", 3), (
+        "DB-10c needs the seed loaded (python -m app.seed)"
+    )
+    todo_sql = (
+        "INSERT INTO todos (id, team_id, title, owner_id, due_date, done_at, created_at, source_issue_id,"
+        " created_in_meeting_id) VALUES (%s, %s, 'X', %s, '2026-11-18', NULL, %s, 'i1', NULL)"
+    )
+    issue_sql = (
+        "INSERT INTO issues (id, team_id, title, owner_id, priority, created_at, solved_at, resolution_note,"
+        " source_measurable_id, source_week_start, solved_in_meeting_id)"
+        " VALUES (%s, %s, 'X', %s, NULL, %s, NULL, NULL, 'm1', %s, NULL)"
+    )
+    # m1 has no linked Issue for these weeks in the seed; control and negative use different weeks.
+    with accepts():
+        db.execute(todo_sql, ["t_dbt_ok", "team_lead", "u3", T0])
+        db.execute(issue_sql, ["i_dbt_ok", "team_lead", "u3", T0, date(2026, 10, 12)])
+    with rejects(ForeignKeyViolation):
+        db.execute(todo_sql, ["t_dbt_x", "team_sales", "u6", T0])
+    with rejects(ForeignKeyViolation):
+        db.execute(issue_sql, ["i_dbt_x", "team_ops", "u8", T0, date(2026, 10, 19)])
+
+
+# ================================================================ DB-11: one rating per (meeting, user)
+
+
+def test_DB_11_second_rating_row_for_same_meeting_and_user_is_rejected(rows, world, rejects, accepts) -> None:
+    with accepts():
+        rows.rating(rating=8)
+        rows.rating(user_id=world.admin, rating=9)  # another user may rate the same meeting
+    with rejects(UniqueViolation):
+        rows.rating(rating=9)
+
+
+# ================================================================ DB-12+: the rest of contracts.md section 3
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        {"goal_type": "at_least", "goal_value": None},
+        {"goal_type": "at_most", "goal_value": None},
+        {"goal_type": "exactly", "goal_value": None},
+        {"goal_type": "at_least", "goal_value": Decimal(10), "goal_min": Decimal(1)},
+        {"goal_type": "at_most", "goal_value": Decimal(10), "goal_max": Decimal(20)},
+        {"goal_type": "between", "goal_value": None, "goal_min": None, "goal_max": Decimal(4)},
+        {"goal_type": "between", "goal_value": None, "goal_min": Decimal(2), "goal_max": None},
+        {"goal_type": "between", "goal_value": Decimal(3), "goal_min": Decimal(2), "goal_max": Decimal(4)},
+    ],
+    ids=[
+        "at_least-no-value",
+        "at_most-no-value",
+        "exactly-no-value",
+        "at_least-with-min",
+        "at_most-with-max",
+        "between-no-min",
+        "between-no-max",
+        "between-with-value",
+    ],
+)
+def test_DB_12_goal_columns_must_match_goal_type(rows, rejects, goal: dict[str, Any]) -> None:
+    with rejects(CheckViolation):
+        rows.measurable(**goal)
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        {"goal_type": "at_least", "goal_value": Decimal(10)},
+        {"goal_type": "at_most", "goal_value": Decimal("3.0")},
+        {"goal_type": "exactly", "goal_value": Decimal(1)},
+        {"goal_type": "between", "goal_value": None, "goal_min": Decimal(2), "goal_max": Decimal(4)},
+        {"goal_type": "between", "goal_value": None, "goal_min": Decimal(5), "goal_max": Decimal(5)},
+    ],
+    ids=["at_least", "at_most", "exactly", "between", "between-min=max"],
+)
+def test_DB_12b_valid_goal_shapes_are_accepted(rows, accepts, goal: dict[str, Any]) -> None:
+    with accepts():
+        rows.measurable(**goal)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"source_measurable_id": "<measurable_a>", "source_week_start": None},
+        {"source_measurable_id": None, "source_week_start": MONDAY},
+    ],
+    ids=["measurable-without-week", "week-without-measurable"],
+)
+def test_DB_13_issue_source_columns_are_both_set_or_both_null(
+    rows, world, rejects, source: dict[str, Any]
+) -> None:
+    if source["source_measurable_id"] == "<measurable_a>":
+        source = {**source, "source_measurable_id": world.measurable_a}
+    with rejects(CheckViolation):
+        rows.issue(**source)
+
+
+@pytest.mark.parametrize("title", ["", " ", "   "], ids=["empty", "space", "spaces"])
+@pytest.mark.parametrize("kind", ["issue", "todo"])
+def test_DB_14_blank_title_is_rejected(rows, rejects, accepts, kind: str, title: str) -> None:
+    insert = getattr(rows, kind)
+    with accepts():
+        insert(title="x")
+    with rejects(CheckViolation):
+        insert(title=title)
+
+
+@pytest.mark.parametrize("kind", ["issue", "todo"])
+def test_DB_14b_null_title_is_rejected(rows, rejects, kind: str) -> None:
+    with rejects(NotNullViolation, CheckViolation):
+        getattr(rows, kind)(title=None)
+
+
+def test_DB_15_meeting_cannot_end_before_it_starts(rows, rejects, accepts) -> None:
+    with accepts():
+        rows.meeting(started_at=T1, ended_at=T1)  # equal is allowed (>=)
+    with rejects(CheckViolation):
+        rows.meeting(started_at=T1, ended_at=T0)
+
+
+def test_DB_16_app_clock_holds_a_single_row(db, rejects, accepts) -> None:
+    with rejects(CheckViolation):
+        db.execute("INSERT INTO app_clock (id, base_instant, wall_anchor) VALUES (2, %s, %s)", [T0, T0])
+    with accepts():
+        db.execute("DELETE FROM app_clock")
+        db.execute("INSERT INTO app_clock (id, base_instant, wall_anchor) VALUES (1, %s, %s)", [T0, T0])
+    with rejects(UniqueViolation):
+        db.execute("INSERT INTO app_clock (id, base_instant, wall_anchor) VALUES (1, %s, %s)", [T1, T1])
+
+
+def test_DB_17_user_email_is_unique(rows, world, rejects) -> None:
+    with rejects(UniqueViolation):
+        rows.user(email=f"{world.member}@dbt.test")
+
+
+@pytest.mark.parametrize("kind", ["membership", "attendee"])
+def test_DB_18_duplicate_membership_or_attendee_is_rejected(rows, world, rejects, accepts, kind: str) -> None:
+    insert = getattr(rows, kind)
+    over = {"user_id": world.admin}
+    with accepts():
+        insert(**over)
+    with rejects(UniqueViolation):
+        insert(**over)
+
+
+TIMESTAMPTZ = "timestamp with time zone"
+COLUMN_TYPES = {
+    ("scores", "week_start"): {"date"},
+    ("scores", "value"): {"numeric"},
+    ("measurables", "goal_value"): {"numeric"},
+    ("measurables", "goal_min"): {"numeric"},
+    ("measurables", "goal_max"): {"numeric"},
+    ("milestones", "due_date"): {"date"},
+    ("issues", "created_at"): {TIMESTAMPTZ},
+    ("issues", "solved_at"): {TIMESTAMPTZ},
+    ("issues", "source_week_start"): {"date"},
+    ("issues", "priority"): {"smallint", "integer", "bigint"},
+    ("todos", "due_date"): {"date"},
+    ("todos", "done_at"): {TIMESTAMPTZ},
+    ("todos", "created_at"): {TIMESTAMPTZ},
+    ("meetings", "started_at"): {TIMESTAMPTZ},
+    ("meetings", "ended_at"): {TIMESTAMPTZ},
+    ("meetings", "section_started_at"): {TIMESTAMPTZ},
+    ("meeting_attendees", "joined_at"): {TIMESTAMPTZ},
+    ("meeting_ratings", "rating"): {"smallint", "integer", "bigint"},
+    ("meeting_ratings", "updated_at"): {TIMESTAMPTZ},
+    ("app_clock", "base_instant"): {TIMESTAMPTZ},
+    ("app_clock", "wall_anchor"): {TIMESTAMPTZ},
+}
+
+
+def test_DB_19_timestamps_are_timestamptz_dates_are_date_scores_are_numeric(db) -> None:
+    # PLAT-4: instants stored as UTC timestamptz; due dates and week starts are plain dates; no float scores.
+    got = {
+        (t, c): ty
+        for t, c, ty in db.execute(
+            "SELECT table_name, column_name, data_type FROM information_schema.columns"
+            " WHERE table_schema = current_schema()"
+        )
+    }
+    wrong = {k: got.get(k, "<missing>") for k, allowed in COLUMN_TYPES.items() if got.get(k) not in allowed}
+    assert wrong == {}
+
+
+def test_DB_19b_seed_timestamps_are_utc_instants(db) -> None:
+    # t11 done at 2026-11-02T05:30Z regardless of the session time zone.
+    db.execute("SET LOCAL TIME ZONE 'America/Chicago'")
+    row = db.execute("SELECT done_at FROM todos WHERE id = 't11'").fetchone()
+    assert row is not None, "seed must be loaded"
+    assert row[0] == datetime(2026, 11, 2, 5, 30, tzinfo=UTC)

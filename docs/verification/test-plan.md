@@ -14,7 +14,7 @@ The rule functions take `now` and `tz` as parameters, so most cases are plain un
 | ID | Rule | Case | Expected | St |
 |---|---|---|---|---|
 | RT-01 | Week math | `week_of(local date)` for Mon 00:00:00 and Sun 23:59:59 local | Both map to the same Monday | ⬜ |
-| RT-02 | Week math, DST | UTC instant → week: `2026-11-02T05:30Z` (Sun Nov 1 23:30 CST), `2026-10-26T04:59Z` (Sun Oct 25 23:59 CDT), `2026-10-26T05:00Z` (Mon Oct 26 00:00 CDT) | Week Oct 26; week Oct 19; week Oct 26. A fixed UTC-6 offset fails the last two. | ⬜ |
+| RT-02 | Week math, DST | UTC instant → week: `2026-11-02T05:30Z` (Sun Nov 1 23:30 CST), `2026-10-26T04:59Z` (Sun Oct 25 23:59 CDT), `2026-10-26T05:00Z` (Mon Oct 26 00:00 CDT) | Week Oct 26; week Oct 19; week Oct 26. A fixed UTC-6 offset fails the third; a fixed UTC-5 offset fails the first. | ⬜ |
 | RT-03 | Week math | 13-week window at default now; at `2026-11-16T06:00Z` | Aug 17..Nov 9; Aug 24..Nov 16 | ⬜ |
 | RT-04 | RULE-1 | Each goal type on the boundary (`at_least` = value, `at_most` = value, `between` = min, `between` = max, `exactly` = value) | on_track | ⬜ |
 | RT-05 | RULE-1 | Each goal type just outside its goal | off_track | ⬜ |
