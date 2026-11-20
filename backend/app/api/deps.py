@@ -39,6 +39,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..errors import forbidden, not_found, unauthenticated
 from ..models import Issue, Measurable, Meeting, Membership, SessionRow, Team, Todo, User
+from .schemas import ID_MAX
 
 SESSION_COOKIE = "l10_session"
 MAX_TOKEN_LENGTH = 256  # real tokens are 43 characters; anything far longer is not worth hashing
@@ -78,7 +79,7 @@ class Principal:
 def resolve_session(db: Session, token: str | None) -> Principal | None:
     """The signed-in user for a cookie token, or None (missing, unknown, tampered or revoked).
     Shared by the REST dependency and the WebSocket handshake."""
-    if not token or len(token) > MAX_TOKEN_LENGTH:
+    if not token or len(token) > MAX_TOKEN_LENGTH or "\x00" in token:
         return None
     session_id = hash_token(token)
     row = db.execute(
@@ -122,7 +123,16 @@ def accessible_teams(db: Session, user: Principal) -> list[tuple[str, str]]:
     return [(r.id, r.name) for r in db.execute(stmt)]
 
 
+def is_lookup_id(value: str) -> bool:
+    """False for a string that cannot be a stored id: longer than ID_MAX, or containing a NUL byte (which
+    Postgres text cannot hold; querying with it raises instead of matching nothing). Such ids are simply
+    not found, without a query (AUTH-5)."""
+    return 0 < len(value) <= ID_MAX and "\x00" not in value
+
+
 def find_accessible_team(db: Session, user: Principal, team_id: str) -> tuple[str, str] | None:
+    if not is_lookup_id(team_id):
+        return None
     stmt = select(Team.id, Team.name).where(Team.id == team_id)
     if not user.is_admin:
         stmt = stmt.join(Membership, Membership.team_id == Team.id).where(Membership.user_id == user.id)
@@ -158,7 +168,9 @@ def get_in_team[TeamScoped: (Measurable, Issue, Todo, Meeting)](
 ) -> TeamScoped:
     """The row `resource_id` of `model` in team `team_id`, else 404 `"<Resource> not found"`, the same for
     an unknown id and for another team's id (AUTH-3, INT-8). `for_update` locks the row (SELECT ... FOR
-    UPDATE) for a read-modify-write."""
+    UPDATE) for a read-modify-write. An id that cannot exist (NUL byte, too long) is the same 404."""
+    if not is_lookup_id(resource_id):
+        raise not_found(f"{RESOURCE_NAMES[model]} not found")
     stmt = select(model).where(model.team_id == team_id, model.id == resource_id)
     if for_update:
         stmt = stmt.with_for_update()

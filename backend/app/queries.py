@@ -23,6 +23,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from sqlalchemy import Connection, select
+from sqlalchemy.orm import aliased
 
 from .domain.rules import Goal, GoalType, IssueFacts, MilestoneFacts, RockStatus, TodoFacts
 from .domain.time import require_aware
@@ -37,6 +38,7 @@ from .models import (
     Score,
     Team,
     Todo,
+    User,
 )
 
 # ------------------------------------------------------------------------------------------ conversions
@@ -296,4 +298,240 @@ def load_ended_meetings(conn: Connection, team_ids: Collection[str], now: dateti
             ratings=tuple(ratings[m.id]),
         )
         for m in meetings
+    ]
+
+
+# ------------------------------------------------------------------------------------------ team page details
+#
+# The Team page (and the meeting state) shows each record with its display fields (titles, owner names,
+# source links) next to the facts the rules take. Each detail row carries the same fact row the report
+# uses (`.row`), built by the same as-of-now reading, so statuses and orders are computed by the same
+# domain functions from the same facts. One query per list, so the facts and the display fields come from
+# one snapshot.
+
+
+@dataclass(frozen=True)
+class MeasurableDetail:
+    row: MeasurableRow
+    name: str
+    unit: str
+    owner_id: str
+    owner_name: str
+
+
+@dataclass(frozen=True)
+class IssueDetail:
+    row: IssueRow
+    title: str
+    owner_id: str
+    owner_name: str
+    resolution_note: str | None  # None unless solved as of now
+    source_measurable_id: str | None
+    source_measurable_name: str | None
+    source_week_start: date | None
+
+
+@dataclass(frozen=True)
+class TodoDetail:
+    row: TodoRow
+    title: str
+    owner_id: str
+    owner_name: str
+    source_issue_id: str | None
+    source_issue_title: str | None
+
+
+@dataclass(frozen=True)
+class MilestoneDetail:
+    id: str
+    title: str
+    due_date: date
+    done: bool
+
+
+@dataclass(frozen=True)
+class RockDetail:
+    row: RockRow
+    title: str
+    owner_id: str
+    owner_name: str
+    milestones: tuple[MilestoneDetail, ...]  # sorted by due_date, then id
+
+
+def load_measurable_details(conn: Connection, team_id: str) -> list[MeasurableDetail]:
+    """The team's Measurables with owner names, sorted by id."""
+    rows = conn.execute(
+        select(
+            Measurable.id,
+            Measurable.team_id,
+            Measurable.name,
+            Measurable.unit,
+            Measurable.goal_type,
+            Measurable.goal_value,
+            Measurable.goal_min,
+            Measurable.goal_max,
+            User.id.label("owner_id"),
+            User.name.label("owner_name"),
+        )
+        .join(User, User.id == Measurable.owner_id)
+        .where(Measurable.team_id == team_id)
+        .order_by(Measurable.id)
+    )
+    return [
+        MeasurableDetail(
+            row=MeasurableRow(
+                id=r.id, team_id=r.team_id, goal=goal_of(r.goal_type, r.goal_value, r.goal_min, r.goal_max)
+            ),
+            name=r.name,
+            unit=r.unit,
+            owner_id=r.owner_id,
+            owner_name=r.owner_name,
+        )
+        for r in rows
+    ]
+
+
+def load_issue_details(
+    conn: Connection, team_id: str, now: datetime, ids: Collection[str] | None = None
+) -> list[IssueDetail]:
+    """The team's Issues as of `now` (INT-2), sorted by id: an Issue created after `now` does not exist
+    and a `solved_at` after `now` reads as unsolved (note hidden too). With `ids`, exactly those Issues
+    (the caller just wrote or looked them up), whatever their created_at."""
+    require_aware(now, "now")
+    source = aliased(Measurable)
+    stmt = (
+        select(
+            Issue.id,
+            Issue.team_id,
+            Issue.title,
+            Issue.priority,
+            Issue.created_at,
+            Issue.solved_at,
+            Issue.resolution_note,
+            Issue.solved_in_meeting_id,
+            Issue.source_measurable_id,
+            Issue.source_week_start,
+            source.name.label("source_measurable_name"),
+            User.id.label("owner_id"),
+            User.name.label("owner_name"),
+        )
+        .join(User, User.id == Issue.owner_id)
+        .outerjoin(source, source.id == Issue.source_measurable_id)
+        .where(Issue.team_id == team_id)
+        .order_by(Issue.id)
+    )
+    stmt = stmt.where(Issue.id.in_(sorted(ids))) if ids is not None else stmt.where(Issue.created_at <= now)
+    out = []
+    for r in conn.execute(stmt):
+        solved_at = as_of(r.solved_at, now)
+        out.append(
+            IssueDetail(
+                row=IssueRow(
+                    id=r.id,
+                    team_id=r.team_id,
+                    priority=r.priority,
+                    created_at=utc(r.created_at),
+                    solved_at=solved_at,
+                    solved_in_meeting_id=r.solved_in_meeting_id,
+                ),
+                title=r.title,
+                owner_id=r.owner_id,
+                owner_name=r.owner_name,
+                resolution_note=r.resolution_note if solved_at is not None else None,
+                source_measurable_id=r.source_measurable_id,
+                source_measurable_name=r.source_measurable_name,
+                source_week_start=r.source_week_start,
+            )
+        )
+    return out
+
+
+def load_todo_details(
+    conn: Connection, team_id: str, now: datetime, ids: Collection[str] | None = None
+) -> list[TodoDetail]:
+    """The team's To-Dos as of `now` (INT-2), sorted by id: a To-Do created after `now` does not exist
+    and a `done_at` after `now` reads as not done. With `ids`, exactly those To-Dos."""
+    require_aware(now, "now")
+    src = aliased(Issue)
+    stmt = (
+        select(
+            Todo.id,
+            Todo.team_id,
+            Todo.title,
+            Todo.due_date,
+            Todo.done_at,
+            Todo.created_at,
+            Todo.created_in_meeting_id,
+            Todo.source_issue_id,
+            src.title.label("source_issue_title"),
+            User.id.label("owner_id"),
+            User.name.label("owner_name"),
+        )
+        .join(User, User.id == Todo.owner_id)
+        .outerjoin(src, src.id == Todo.source_issue_id)
+        .where(Todo.team_id == team_id)
+        .order_by(Todo.id)
+    )
+    stmt = stmt.where(Todo.id.in_(sorted(ids))) if ids is not None else stmt.where(Todo.created_at <= now)
+    return [
+        TodoDetail(
+            row=TodoRow(
+                id=r.id,
+                team_id=r.team_id,
+                due_date=r.due_date,
+                done_at=as_of(r.done_at, now),
+                created_at=utc(r.created_at),
+                created_in_meeting_id=r.created_in_meeting_id,
+            ),
+            title=r.title,
+            owner_id=r.owner_id,
+            owner_name=r.owner_name,
+            source_issue_id=r.source_issue_id,
+            source_issue_title=r.source_issue_title,
+        )
+        for r in conn.execute(stmt)
+    ]
+
+
+def load_rock_details(conn: Connection, team_id: str, quarter: str) -> list[RockDetail]:
+    """The team's Rocks of `quarter` (INT-12) with owner names and Milestones, sorted by id."""
+    rocks = conn.execute(
+        select(
+            Rock.id,
+            Rock.team_id,
+            Rock.title,
+            Rock.quarter,
+            Rock.status,
+            User.id.label("owner_id"),
+            User.name.label("owner_name"),
+        )
+        .join(User, User.id == Rock.owner_id)
+        .where(Rock.team_id == team_id, Rock.quarter == quarter)
+        .order_by(Rock.id)
+    ).all()
+    milestones: dict[str, list[MilestoneDetail]] = defaultdict(list)
+    if rocks:
+        for m in conn.execute(
+            select(Milestone.id, Milestone.rock_id, Milestone.title, Milestone.due_date, Milestone.done)
+            .where(Milestone.rock_id.in_([r.id for r in rocks]))
+            .order_by(Milestone.due_date, Milestone.id)
+        ):
+            milestones[m.rock_id].append(
+                MilestoneDetail(id=m.id, title=m.title, due_date=m.due_date, done=bool(m.done))
+            )
+    return [
+        RockDetail(
+            row=RockRow(
+                id=r.id,
+                team_id=r.team_id,
+                quarter=r.quarter,
+                status=r.status,
+                milestones=tuple(MilestoneFacts(due_date=m.due_date, done=m.done) for m in milestones[r.id]),
+            ),
+            title=r.title,
+            owner_id=r.owner_id,
+            owner_name=r.owner_name,
+            milestones=tuple(milestones[r.id]),
+        )
+        for r in rocks
     ]

@@ -7,20 +7,23 @@ instead of the 404 that hides the team (API-01b), and an Observer would get 422 
 
 So routes never declare a Pydantic body parameter. The pattern for every write route is:
 
-    @router.post("/teams/{team_id}/issues", status_code=201,
-                 openapi_extra=json_body(IssueCreate), responses=error_responses(401, 403, 404, 422))
-    def create_issue(ctx: TeamCtx, db: DB, raw: RawBody) -> IssueOut:
-        issue = get_in_team(db, Issue, ctx.team_id, issue_id)   # 404 (resource), if any
+    @router.post("/issues/{issue_id}/solve", openapi_extra=json_body(SolveIn),
+                 responses=error_responses(401, 403, 404, 409, 413, 415, 422))
+    def solve_issue(request: Request, ctx: TeamCtx, db: DB, raw: RawBody, issue_id: str) -> IssueOut:
+        issue = get_in_team(db, Issue, ctx.team_id, issue_id)   # 404 (resource), if the route has one
         require_writer(ctx)                                     # 403
-        body = parse_body(IssueCreate, raw)                     # 422 (and 413)
+        body = parse_body(SolveIn, raw)                         # 422 (and 413)
         ...                                                     # 409 state checks, then commit
         db.commit()
-        broadcaster.invalidate(...)                             # only after the commit
+        publish(request, ctx.team_id, ["issues"])               # only after the commit (app/api/writes.py)
 
-`RawBody` only reads bytes and never raises, so its position in the signature does not matter. Path
-parameters that need parsing (a week date) are declared as `str` and parsed in the route after the role
-check, for the same reason. `json_body(Model)` documents the body in OpenAPI (PLAT-5, API-25) as a
-component schema, exactly as a declared body parameter would.
+`RawBody` only reads bytes and never raises, so its position in the signature does not matter.
+
+Path AND query parameters are declared as plain `str` and parsed in the route after the role check, for the
+same reason: FastAPI validates a typed parameter (`week: date`, `status: Literal[...]`) before the route
+runs, which would answer 422 where the contract wants 404 or 403. `register_routers` refuses to start an
+app whose routes break these rules (app/api/__init__.py). `json_body(Model)` documents the body in OpenAPI
+(PLAT-5, API-25) as a component schema, exactly as a declared body parameter would.
 """
 
 from __future__ import annotations
@@ -93,21 +96,45 @@ def json_body(model: type[BaseModel], *, required: bool = True) -> dict[str, Any
     }
 
 
+VALIDATION_SCHEMAS = ("HTTPValidationError", "ValidationError")
+
+
 def install_openapi(app: FastAPI) -> None:
-    """Add the request body models of json_body() to the OpenAPI components (FastAPI generates and
-    caches the rest of the document as usual)."""
+    """Finish the OpenAPI document FastAPI generates (and caches as usual):
+    - add the request body models of json_body() to the components; a body model whose name is taken by a
+      different schema is an error, never a silent overwrite or skip;
+    - FastAPI documents its own 422 shape (`HTTPValidationError`) on every route with parameters, but this
+      API only ever answers with the error envelope (`ErrorOut`), so those responses point at `ErrorOut`
+      and FastAPI's two validation schemas are removed."""
     generate = app.openapi
 
     def openapi() -> dict[str, Any]:
+        if app.openapi_schema:
+            return app.openapi_schema
         doc = generate()
         schemas = doc.setdefault("components", {}).setdefault("schemas", {})
         for name, model in sorted(_BODY_MODELS.items()):
-            if name in schemas:
-                continue
             schema = model.model_json_schema(ref_template="#/components/schemas/{model}")
             for def_name, definition in schema.pop("$defs", {}).items():
-                schemas.setdefault(def_name, definition)
-            schemas[name] = schema
+                if schemas.setdefault(def_name, definition) != definition:
+                    raise ValueError(f"OpenAPI schema name collision: {def_name}")
+            if schemas.setdefault(name, schema) != schema:
+                raise ValueError(f"OpenAPI schema name collision: request body {name}")
+        error_ref = {"$ref": "#/components/schemas/ErrorOut"}
+        for item in doc.get("paths", {}).values():
+            for operation in item.values():
+                response = operation.get("responses", {}).get("422") if isinstance(operation, dict) else None
+                if response is None:
+                    continue
+                content = response.get("content", {}).get("application/json", {})
+                if content.get("schema", {}).get("$ref", "").endswith("/HTTPValidationError"):
+                    response["description"] = "Invalid input; `details` lists {field, message}"
+                    content["schema"] = error_ref
+        if "ErrorOut" not in schemas:  # every app/api route documents its errors with error_responses()
+            raise ValueError("the ErrorOut schema is missing from the OpenAPI components")
+        for name in VALIDATION_SCHEMAS:
+            schemas.pop(name, None)
+        app.openapi_schema = doc
         return doc
 
     app.openapi = openapi  # type: ignore[method-assign]

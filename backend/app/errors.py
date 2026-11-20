@@ -11,6 +11,7 @@ Route code raises `ApiError` (or one of the helpers below); FastAPI/Starlette er
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from http import HTTPStatus
 from typing import Any
@@ -19,6 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DataError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -101,6 +103,10 @@ def validation_details(errors: Sequence[Any]) -> list[dict[str, str]]:
         kind = err.get("type")
         if kind == "extra_forbidden":
             message = "Unknown field"
+        elif kind == "value_error" and message.startswith("Value error, "):
+            message = message.removeprefix("Value error, ").capitalize()
+        elif kind == "string_pattern_mismatch":
+            message = "Must not contain a NUL character"  # NO_NUL is the only pattern on request strings
         # A body that is not JSON at all: FastAPI reports ("body", <byte offset>); the field is the body.
         field = "body" if kind == "json_invalid" else _field_name(err.get("loc", ()))
         details.append({"field": field, "message": message})
@@ -135,6 +141,15 @@ async def _request_validation_error(_: Request, exc: Exception) -> JSONResponse:
     return envelope(422, "validation_error", DEFAULT_MESSAGES[422], validation_details(exc.errors()))
 
 
+async def _data_error(_: Request, exc: Exception) -> JSONResponse:
+    """Safety net: input the database refused as a value (e.g. a NUL byte that slipped past validation)
+    is the client's invalid input, not a server error. The request's transaction is rolled back."""
+    log.warning("database refused a value: %s", type(exc).__name__)
+    return envelope(
+        422, "validation_error", DEFAULT_MESSAGES[422], [{"field": "body", "message": "Invalid value"}]
+    )
+
+
 async def _unexpected(_: Request, exc: Exception) -> JSONResponse:
     log.exception("unhandled error", exc_info=exc)
     return envelope(500, "internal_error", DEFAULT_MESSAGES[500])
@@ -144,6 +159,7 @@ def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(ApiError, _api_error)
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(RequestValidationError, _request_validation_error)
+    app.add_exception_handler(DataError, _data_error)
     app.add_exception_handler(Exception, _unexpected)
 
 
@@ -194,8 +210,9 @@ class WriteGuardMiddleware:
     applied before any route code runs, so a refused request writes nothing and needs no session:
 
     1. a browser request from a foreign origin (`Origin` not allowed, or `Sec-Fetch-Site` other than
-       same-origin/none) -> 403 `forbidden` (API-11d);
-    2. a body that is not JSON (text/plain, forms) or a body without a Content-Type -> 415 (API-11c).
+       same-origin/none), or a request repeating either header -> 403 `forbidden` (API-11d);
+    2. a body that is not JSON (text/plain, forms), a body without a Content-Type, or a repeated
+       Content-Type -> 415 (API-11c).
 
     Together with the SameSite=Lax cookie this covers bodiless no-cors POST/DELETE from a same-site page
     (another localhost port), which the media-type rule alone lets through. Pure ASGI, so WebSockets
@@ -207,11 +224,19 @@ class WriteGuardMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and scope["method"] in STATE_CHANGING:
-            headers = {k.lower(): v for k, v in scope.get("headers", [])}
+            raw = [(k.lower(), v) for k, v in scope.get("headers", [])]
+            headers = dict(raw)
+            names = Counter(k for k, _ in raw)
             response = None
-            if not is_trusted_origin(headers, self.allowed_origins):
+            # A repeated header is ambiguous (which copy would a proxy or a framework honour?), so it is
+            # refused rather than resolved by "last one wins".
+            if (
+                names[b"origin"] > 1
+                or names[b"sec-fetch-site"] > 1
+                or not is_trusted_origin(headers, self.allowed_origins)
+            ):
                 response = envelope(403, "forbidden", "Cross-origin request refused")
-            elif not is_json_or_bodiless(headers):
+            elif names[b"content-type"] > 1 or not is_json_or_bodiless(headers):
                 response = envelope(415, "unsupported_media_type", DEFAULT_MESSAGES[415])
             if response is not None:
                 await response(scope, receive, send)
