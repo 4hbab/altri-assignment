@@ -14,10 +14,10 @@ This is the full list of end-to-end specs, written so each one can be implemente
 
 | Topic | Rule |
 |---|---|
-| Location | `e2e/` (Playwright + TypeScript). Run with `cd e2e && npx playwright test`; `scripts/verify.sh e2e` runs the same. |
-| Target | The stack started by `docker compose up` (PLAT-1). `baseURL` comes from env, defaulting to `http://localhost:3000`. |
+| Location | `e2e/` (Playwright + TypeScript, installed in `e2e/package.json`). Run with `cd e2e && npx --no-install playwright test`; `scripts/verify.sh e2e` runs the same. |
+| Target | The **test stack**: `docker-compose.yml` + `docker-compose.test.yml` (sets `APP_ENV=test`, its own project name, ports and volume), which `scripts/verify.sh` starts and tears down. The default `docker compose up` stack never sets `APP_ENV=test`. `baseURL` comes from env. |
 | Fresh data | `beforeEach`: `POST /api/__test__/reset` restores the seed **and** pins the clock to `2026-11-11T15:00:00Z`. Available only when `APP_ENV=test`; API-24 proves it's off otherwise. Workers = 1, because the database is shared. |
-| Clock | The server clock moves forward from the pinned instant in real time (INT-4). Specs that need minutes to pass call `POST /api/__test__/clock/advance {seconds}`. Never `waitForTimeout` for long periods. |
+| Clock | The server clock moves forward from the pinned instant in real time (INT-4; the anchor is a DB row shared by every API process). Specs that need minutes to pass call `POST /api/__test__/clock/advance {seconds}`, which also **broadcasts a time-sync** so open clients recompute their server-time offset. Never `waitForTimeout` for long periods. |
 | Two browsers | A `meetingPair` fixture creates **two separate `BrowserContext`s** (separate cookies and storage, so they act as separate people), each logged in as a different user. E2E-30 adds a third. |
 | Sign in | `loginAs(page, userId)` uses the seeded user switcher UI (not a cookie shortcut), except in setup-only steps. |
 | Sync budget | Cross-browser assertions use `expect(...).toHaveText(..., { timeout: 1_500 })`: "about a second" plus render slack. Do not raise this to make a test pass. |
@@ -35,7 +35,8 @@ This is the full list of end-to-end specs, written so each one can be implemente
 | `issues-list`, `solved-issues-list`, `todos-list`, `rocks-list` | Section containers |
 | `todo-completion` | Last closed week's completion rate widget |
 | `agenda-item-{scorecard|ids|conclude}` | Agenda entries. The current one has `aria-current="step"`. |
-| `section-timer` | Timer text, `mm:ss`. Over time shows `+mm:ss` and `data-over-time="true"`. |
+| `section-timer` | Timer text, `mm:ss`. Over time shows `+mm:ss` and `data-over-time="true"`. Also carries `data-elapsed-ms` (server-derived elapsed at last render) so specs can compare timers numerically. |
+| `connection-status` | Real-time connection indicator: `data-state="connected|reconnecting|disconnected"` |
 | `attendee-{userId}` | Attendee chip |
 | `advance-section`, `end-meeting`, `start-meeting` | Facilitator controls |
 | `rating-input`, `meeting-rating` | The user's own rating control; the average display |
@@ -132,6 +133,7 @@ This is the full list of end-to-end specs, written so each one can be implemente
 - Expect the owner options to be exactly **Avery Admin, Blake Brooks, Casey Cho, Dana Diaz**. Ellis Evans (Observer) is not offered.
 - Create "Draft weekend rota" owned by u4.
 - Expect: the To-Dos list shows it with due **Nov 18, 2026**, owner Dana Diaz, and source "Support coverage on weekends".
+- As u6 on Sales (INT-6): the owner options are exactly **Avery Admin, Blake Brooks, Finley Ford**. Gray Green (Observer) is not offered; Avery is offered because Admins can own in every team.
 
 **E2E-16 · Overdue flags** · P1 · TD-1, RULE-3
 - As u2 on Leadership.
@@ -174,7 +176,7 @@ Unless stated otherwise:
 
 **E2E-21 · Second browser joins** · P1 · MT-3, MT-6
 - After E2E-20 setup, B opens the meeting page.
-- Expect: B sees the same current section (Scorecard). The timers in A and B differ by at most 1 s. Both browsers list attendees **u3 and u2** within 1.5 s.
+- Expect: B sees the same current section (Scorecard). The timers' `data-elapsed-ms` in A and B differ by at most 2 s (read both, then compare; text reads can straddle a tick). Both browsers list attendees **u3 and u2** within 1.5 s.
 
 **E2E-22 · ⭐ Facilitator advances the agenda; the second browser follows** · **P0** · TEST-3, MT-4, MT-6
 - Setup: F starts; B joins.
@@ -198,28 +200,30 @@ Unless stated otherwise:
 - Expect: F's Issues list contains "Avg first response, week of Nov 2", visible in both browsers within 1.5 s.
 
 **E2E-26 · IDS: solve and add a To-Do, visible to everyone** · P1 · MT-10, MT-6
-- In IDS, B solves **i2** with a note and adds the To-Do "Exec call with account" (owner u2).
+- In IDS, B first adds the To-Do "Exec call with account" (owner u2) on **i2**, then solves i2 with a note. (Adding first keeps the control on the unsolved row; adding to a solved Issue is covered by API tests.)
 - Expect: within 1.5 s, i2 disappears from F's unsolved list and the new To-Do appears in F's view.
 - In Conclude, both browsers list "Exec call with account" under the new To-Dos.
 
 **E2E-27 · Timer overrun shows over time and does not advance** · P1 · MT-5
 - In Scorecard, call `clock/advance` with 360 s.
-- Expect: within 1.5 s both timers show `+01:xx`, with `data-over-time="true"`. The current section is still **Scorecard** in both browsers until F advances.
+- Expect: within 1.5 s (the advance broadcasts a time-sync) both timers show `+01:xx`, with `data-over-time="true"`. The current section is still **Scorecard** in both browsers until F advances.
 
 **E2E-28 · Follower refresh mid-meeting** · P1 · MT-7
 - F advances to IDS; advance the clock by 120 s.
 - B reloads the page.
-- Expect: B lands back in IDS with the timer at about 02:00 (±2 s), and the attendee list is intact.
+- Expect: B lands back in IDS with the timer in the window **[02:00, 02:15]** (real time passes while reloading and hydrating), and the attendee list is intact.
 
 **E2E-29 · Facilitator refresh keeps control** · P1 · MT-7
 - F reloads mid-IDS.
 - Expect: F still has `advance-section` and `end-meeting`, and the section is unchanged. F can advance, and B follows within 1.5 s.
 
 **E2E-30 · Reconnect after going offline, and late join** · P2 · MT-7
-- B goes offline (`context.setOffline(true)`). F advances to Conclude. B comes back online.
-- Expect: B shows Conclude within 3 s of reconnecting.
+- B goes offline (`context.setOffline(true)`; if the open WebSocket survives that in Chromium, the spec also closes it via a test hook, so the test can't pass without a real reconnect).
+- Expect: B's `connection-status` leaves `connected` within 5 s.
+- F advances to Conclude and rates 8. B comes back online.
+- Expect: B's `connection-status` returns to `connected` and B shows Conclude within 3 s of reconnecting.
 - Then u4 joins in a new context D.
-- Expect: D lands directly in Conclude with the correct timer and sees the ratings so far.
+- Expect: D lands directly in Conclude with a correct timer and sees the average **8.0**.
 
 **E2E-31 · Ratings** · P1 · MT-8, RULE-7
 - In Conclude: F rates 8, B rates 9.

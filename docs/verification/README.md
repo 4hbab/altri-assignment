@@ -10,10 +10,11 @@ How we know the build is correct, and how the agents prove it before claiming "d
 | Test plan | `docs/verification/test-plan.md` | Rule (RT), API (API), DB-constraint (DB) and report (REP) cases with seed-derived expectations, plus requirement → test traceability. |
 | E2E spec list | `docs/verification/e2e-spec-list.md` | Playwright specs E2E-01..32 (+E2E-99), the harness rules and the `data-testid` contract. |
 | Oracle | `tests/oracle/expected_report.py` | An **independent** re-implementation of the 2.6 rules that reads `seed.json` directly. It is the reference the app's rules report is diffed against, at any `APP_NOW`. |
-| Oracle self-test | `tests/oracle/test_oracle.py` | Pins the hand-verified answers and seed traps. It was mutation-checked: it fails on a fixed UTC offset, on UTC dates, on banker's rounding, and on treating "due today" as overdue. |
+| Oracle self-test | `tests/oracle/test_oracle.py` | Pins the hand-verified answers and seed traps. Mutation-checked: it fails on a fixed UTC-6 or UTC-5 offset, UTC dates, banker's rounding, "due today" counted as overdue, an inclusive-by-a-day week end, a strict `at_most` boundary, and ignoring as-of-now. |
+| Independent cross-check | (not committed) | A blind agent re-derived the report from the brief and seed alone, without seeing the oracle. It matched at all 10 report dates in as-of mode; the only disagreement was the as-of vs as-is reading at one earlier date (INT-13). |
 | Answer key | `tests/fixtures/expected_rules_report.default.json` | Oracle output at the default `APP_NOW`. RT-21 compares the app to it. |
-| Report diff | `scripts/compare_rules_report.py` | `compare_rules_report.py report.json` evaluates the oracle at the report's own `now` and prints a path-by-path diff. |
-| Gate | `scripts/verify.sh` | Single entrypoint. Stages: `oracle`, `backend`, `frontend`, `report`, `e2e`. Missing stages print **SKIP**, which is never a pass; `--strict` fails on any skip. |
+| Report diff | `scripts/compare_rules_report.py` | `compare_rules_report.py report.json --expect-now <APP_NOW>` checks that the report was really produced for that instant, evaluates the oracle there, and prints a path-by-path diff. Types are strict (`8` ≠ `8.0`). |
+| Gate | `scripts/verify.sh` | Single entrypoint (TEST-4). Starts the test stack (`docker-compose.yml` + `docker-compose.test.yml`, `APP_ENV=test`) when a stage needs it and tears it down afterwards. Stages: `oracle`, `backend`, `frontend`, `report`, `e2e`. Missing stages print **SKIP**, which is never a pass; `--strict` fails on any skip. Runs are serialized by a lock (`.verify.lock`). Portable to macOS bash 3.2. |
 
 ## Gates (definition of done)
 
@@ -28,7 +29,7 @@ Before submission: `scripts/verify.sh --strict` is green, `rules_report.json` is
 ## Rule correctness: two independent implementations
 
 The app computes the 2.6 values from Postgres. The oracle computes them from `seed.json` with plain Python.
-- `scripts/verify.sh report` runs the app's report command (`RULES_REPORT_CMD`) on a freshly seeded database at 7 `APP_NOW` values. These cover the default, both sides of local midnight, both sides of a week boundary, the DST night, and the next quarter. Each run is diffed against the oracle.
+- `scripts/verify.sh report` runs the app's report command (`RULES_REPORT_CMD`, which must reseed first) at 10 `APP_NOW` values. These cover the default, both sides of local midnight, both sides of a CST week boundary, both sides of a **CDT** week boundary, the DST night, the middle of a meeting, and the next quarter. Each run must report the requested `now` and is diffed against the oracle.
 - If they disagree, decide which one misreads the brief, then fix it. **Never regenerate the fixture to make a test pass** without explaining which interpretation changed (and update `docs/requirements.md` INT-* if one did).
 
 ## Fixture and clock strategy (TEST-5 note; copy into the final README)
@@ -37,12 +38,13 @@ The app computes the 2.6 values from Postgres. The oracle computes them from `se
   - Every test layer starts from `seed.json`, loaded by the same idempotent seed script the app uses.
   - Backend tests run each test in a transaction that is rolled back, against a seeded test database. Concurrency tests (API-03, API-16) need real parallel connections, so they use committed data and reseed afterwards.
   - E2E resets through the test-only `POST /api/__test__/reset`.
+  - Test-only endpoints exist only in the test stack (`docker-compose.test.yml` sets `APP_ENV=test`). The default stack never sets it, so graders running `docker compose up` don't get unauthenticated reset or clock endpoints (API-24).
 - **Clock:**
   - All business logic takes "now" from one injectable clock.
   - Unit tests pass `now` explicitly.
   - API tests override the clock dependency with a fixed instant, `2026-11-11T15:00:00Z` unless the case says otherwise.
   - E2E pins the clock on reset and moves it with the test-only `POST /api/__test__/clock/advance`. Both test-only endpoints exist only when `APP_ENV=test` (API-24).
-  - In normal runs, the clock starts at `APP_NOW` and moves forward in real time (INT-4), so meeting timers work.
+  - In normal runs, the clock starts at `APP_NOW` and moves forward in real time (INT-4), so meeting timers work. The clock anchor is one database row, so restarts and multiple workers agree on "now".
 - **Failure artifact:** E2E-99 produces a Playwright trace, committed under `docs/verification/artifacts/`.
 
 ## Agent workflow

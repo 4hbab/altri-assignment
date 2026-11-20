@@ -106,8 +106,28 @@ def test_other_dates():
     # earlier date: mt2 hasn't ended yet, so only mt1 is reported
     early = at("2026-11-04T16:00:00Z")["teams"]["team_lead"]
     assert list(early["meetings"]) == ["mt1"]
-    # next quarter: no Q1 rocks seeded
+    # next quarter: no Q1 rocks seeded (INT-12)
     assert at("2027-01-04T15:00:00Z")["teams"]["team_lead"]["rocks"] == {}
+
+
+def test_cdt_side_week_boundary():
+    # Before DST ends, Monday 00:00 local is 05:00Z (UTC-5). A fixed UTC-6 offset
+    # (the offset in force at the seed's now) passes every post-Nov-1 check but fails here.
+    sun = at("2026-10-26T04:59:00Z")["teams"]["team_lead"]["measurable_status"]["m1"]
+    mon = at("2026-10-26T05:00:00Z")["teams"]["team_lead"]["measurable_status"]["m1"]
+    assert list(sun)[-1] == "2026-10-19" and list(mon)[-1] == "2026-10-26"
+    assert mon["2026-10-26"] == "off_track"         # current week but scored (9 < 10): evaluated, not pending
+    assert at("2026-10-26T05:00:00Z")["teams"]["team_lead"]["measurable_status"]["m5"]["2026-10-19"] == "off_track"
+
+
+def test_mid_meeting_as_of_now():
+    # INT-2 at 2026-11-04T15:50Z: mt2 is running (ends 16:20), i6 was solved at 15:40,
+    # t30 was created at 15:45, i5 doesn't exist yet (created Nov 9).
+    lead = at("2026-11-04T15:50:00Z")["teams"]["team_lead"]
+    assert list(lead["meetings"]) == ["mt1"]
+    assert lead["issue_order"] == ["i2", "i1", "i3", "i4"]
+    assert lead["overdue_todos"] == ["t12"]
+
 
 
 if __name__ == "__main__":

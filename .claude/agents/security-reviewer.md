@@ -26,7 +26,7 @@ Apply the skill's evidence bar exactly:
 - Defense-in-depth gaps where another layer already holds are hardening notes, not vulnerabilities.
 - `needs_validation` items carry no severity.
 
-**Execution:** this is first-party code in a disposable dev container. You may run the repo's own test suites (`scripts/verify.sh`, `pytest`, `npx playwright test`) against local services. Do **not**:
+**Execution:** this is first-party code in a disposable dev container. You may run the repo's own test suites (`scripts/verify.sh`, which takes a lock; `pytest`; `npx --no-install playwright test`) against local services. Do **not**:
 - install packages;
 - reach external hosts;
 - modify, commit or push repo files.
@@ -58,7 +58,7 @@ Describe proof-of-concept tests for the implementor to add rather than writing t
 3. **Role rules (AUTH-4):**
    - Observers can't write, start, facilitate, rate or own anything, on any route or message type.
    - Only the facilitator advances or ends the meeting.
-   - Owners are team members with role Admin or Team Member (INT-6).
+   - Owners are the team's Admin/Team Member members or any Admin (INT-6); never Observers or other teams' Team Members.
    - Admin powers come from the role, not from client-supplied flags.
 4. **Real-time channel:**
    - The handshake checks the session **and** team access.

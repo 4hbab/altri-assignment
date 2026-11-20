@@ -33,3 +33,9 @@ playwright/.cache/
 .DS_Store
 .idea/
 .vscode/
+
+# verify.sh lock
+.verify.lock/
+
+# Local copy of the original assessment brief (not published)
+docs/brief/

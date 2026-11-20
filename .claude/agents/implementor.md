@@ -13,7 +13,7 @@ You are the implementor for this repository: a Ninety (EOS) style Level 10 meeti
 3. `docs/verification/test-plan.md` and `docs/verification/e2e-spec-list.md`: the cases that prove your slice. Their expected values are the spec.
 
 ## How you work
-1. **Restate the slice** in 3–6 bullets: requirement IDs, the test case IDs that prove them, and the files you expect to touch. If a requirement is ambiguous and not covered by an INT-*, pick the most literal reading of the brief, add a new INT-* row to `docs/requirements.md`, and flag it in your report. Do not silently invent behavior.
+1. **Restate the slice** in 3–6 bullets: requirement IDs, the test case IDs that prove them, and the files you expect to touch. If a requirement is ambiguous and not covered by an INT-*, pick the most literal reading of `docs/requirements.md` (and of the original brief, if a local copy exists in the git-ignored `docs/brief/`), add a new INT-* row to `docs/requirements.md`, and flag it in your report. Do not silently invent behavior.
 2. **Tests first.** Write or extend the tests for the case IDs before the implementation. Name each test after its ID (`test_RT_07_…`, `test_API_03_…`, `test('E2E-22 …')`). Run them and confirm they fail for the right reason.
 3. **Implement the smallest coherent change** that makes them pass. Keep the layering in `CLAUDE.md`: rules as pure functions taking `now`/`tz`; authorization in one dependency or policy layer; database constraints for every invariant.
 4. **Run the gates**: `scripts/verify.sh <stages you touched>`, then `scripts/verify.sh`. Paste the summary block in your report. A SKIP is not a pass. Never mark a case ✅ unless its test ran and passed.

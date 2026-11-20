@@ -1,6 +1,6 @@
 # Requirements
 
-This is the source of truth for **what** to build. It is distilled from the assessment brief (`assessment-brief.docx`, which is not in this repo), the starter `README.md` (report format), and `seed.json`.
+This is the source of truth for **what** to build. It is distilled from the assessment brief (`assessment-brief.docx`; not committed. If a local copy exists it is at the git-ignored `docs/brief/`), the starter `README.md` (report format), and `seed.json`.
 Every requirement has an ID. Tests, commits and reviews refer to these IDs. `docs/verification/test-plan.md` maps each ID to the tests that prove it.
 Where the brief is silent or ambiguous, we make a call and record it as an **INT-*** interpretation below. Interpretations are listed in the final README as assumptions.
 
@@ -40,7 +40,7 @@ Each user has one company-wide role (Admin, Team Member or Observer) and belongs
 | PLAT-3 | One injectable clock reads `APP_NOW` with the default above. Tests use a fixed clock. |
 | PLAT-4 | Timestamps are stored in UTC. |
 | PLAT-5 | A documented REST API (OpenAPI) serves everything in the Team and Meeting page requirements. |
-| PLAT-6 | Postgres schema is managed by migrations. **Database constraints reject invalid data**: FKs, enums, priority 1–5, rating 1–10, `week_start` is a Monday, solved ⇔ note present, one score per (measurable, week), **one unsolved Issue per (measurable, week)**, **one active meeting per team**. |
+| PLAT-6 | Postgres schema is managed by migrations. **Database constraints reject invalid data**: FKs, enums, priority 1–5, rating 1–10, `week_start` is a Monday, solved ⇔ note present, one score per (measurable, week), **one unsolved Issue per (measurable, week)**, **one active meeting per team**, one rating per (meeting, user), and cross-team consistency: a To-Do's source Issue, an Issue's source Measurable and a Score's Measurable belong to the same team (composite FKs on `(team_id, id)`). |
 | PLAT-7 | Stack: Next.js + TypeScript + shadcn/ui + Tailwind; FastAPI; Postgres. |
 
 ### Identity and authorization (AUTH)
@@ -67,7 +67,7 @@ Each user has one company-wide role (Admin, Team Member or Observer) and belongs
 | IS-3 | Create: title is required, priority is optional, and the owner is the creator. |
 | IS-4 | Set priority (1–5, or clear it). |
 | IS-5 | Solve with a required note. |
-| IS-6 | Add a To-Do from an Issue: title, owner chosen from the team's Admins and Team Members (INT-6), due today + 7 days, linked to the Issue. This must also work on a just-solved Issue (seed: t20 was created after i7 was solved). |
+| IS-6 | Add a To-Do from an Issue: title, owner chosen from the team's Admins and Team Members (INT-6: plus any Admin), due today + 7 days, linked to the Issue. This must also work on a just-solved Issue (seed: t20 was created after i7 was solved). |
 
 ### Team page: To-Dos (TD) and Rocks (RK)
 | ID | Requirement |
@@ -143,14 +143,16 @@ Each user has one company-wide role (Admin, Team Member or Observer) and belongs
 | INT-1 | "During the meeting" means a timestamp in `[started_at, ended_at]` for that team. New meetings also store `meeting_id` on Issues solved and To-Dos created in them. | The seed has no meeting link; timestamps reproduce the seeded summaries exactly. |
 | INT-2 | Report at other dates is "as of now": records created after `now` don't exist; `done_at` or `solved_at` after `now` count as not done or not solved; only meetings with `ended_at <= now` are included. Milestone `done` and scores have no timestamps, so they are used as-is. | Values must be computable at any date; this is the only consistent reading. |
 | INT-3 | `scorecard_week` of a meeting = the week before the week containing `started_at` (local). | Matches "last closed week" at meeting time. |
-| INT-4 | The live clock: server time = `APP_NOW` + real time elapsed since process start, so meeting timers move. Tests and the rules report pin it exactly. A test-only endpoint can advance it (disabled unless `APP_ENV=test`). | A frozen clock would freeze timers and give every new record the same timestamp. |
+| INT-4 | The live clock: now = `base_instant` + (wall time − `wall_anchor`). The anchor is **one database row**, shared by every API process: it is created from `APP_NOW` when the database is seeded and survives restarts. Tests and the rules report pin it exactly. The test-only endpoints (only when `APP_ENV=test`) reset or advance it and broadcast a time-sync so clients recompute their offset. | A frozen clock would freeze timers and give every new record the same timestamp. A per-process clock would rewind on restart (making `section_started_at` lie in the future and breaking "oldest first") and drift between workers. |
 | INT-5 | A Complete Rock *with* Milestones gets its progress from the Milestones; the 100% case applies only to Rocks with no Milestones. | Literal reading of RULE-5. The seed has no counter-example. |
-| INT-6 | To-Do and Issue owners must be **members of that team** with role Admin or Team Member. A non-member Admin can act in any team but can't be assigned as owner there. | "The team's Admins". u1 is a member of Leadership only. |
+| INT-6 | Allowed owners of a team's To-Dos and Issues = that team's members with role Admin or Team Member, **plus any Admin**. Observers and members of other teams are never owners. The To-Do owner picker lists the team's Admin/Team Member members plus any Admins. | Brief 2.4: an Admin can do "everything a Team Member can, in every team", including owning, and an Issue's owner is its creator. u1 is a member of Leadership only but must be able to create an Issue in Sales. |
 | INT-7 | Issue order ties (same priority and `created_at`) break by id. | Deterministic. |
 | INT-8 | Inaccessible team or resource → **404** (does not reveal existence). A known resource with a forbidden action → **403**. | Standard IDOR hygiene. |
 | INT-9 | Scores can be edited for any of the 13 shown weeks, but not future weeks. | Supports catching up on missed weeks. |
 | INT-10 | Only one rating per (meeting, user). Rating is accepted only while the meeting is in Conclude. | "In Conclude … can change it until the end." |
 | INT-11 | Starting a meeting while one is active for the team returns the active meeting (409, with its id), and the client then joins it. | One active meeting per team. |
+| INT-12 | The rules report's `rocks` lists only Rocks of the **current quarter** (the quarter of today), the same set the Team page shows. At a 2027-Q1 date it is `{}`. | 2.5 shows "current quarter's Rocks"; the report mirrors the page. The README doesn't say. This is a judgment call; the alternative is listing every seeded Rock. |
+| INT-13 | The rules report is **as of now** (INT-2) rather than "seed as-is". The two readings differ only for an `APP_NOW` earlier than a record's timestamp (e.g. at 2026-11-02T05:30Z: mt2 and i5). An independent blind derivation chose "as-is" by default, so treat this as our most uncertain call. | Later dates are unaffected; earlier dates would otherwise report meetings that haven't happened. |
 
 ## 5. Seed facts and planted traps
 
