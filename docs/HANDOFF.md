@@ -1,6 +1,6 @@
 # Handoff: L10 meeting app, from verification setup to implementation
 
-Last updated at commit `1bf539d` on branch `ccr-54c96aa6-d4fr0j`, repo `4hbab/altri-assignment`.
+Last updated at commit `1bf539d` on branch `ccr-d341c8c9-5tjwje`, repo `4hbab/altri-assignment`.
 
 You are picking up a take-home assessment that is fully specified and fully tested, with **no application code yet**. Your job is to build the app until the existing test suite is green, then produce the remaining deliverables. Read this document top to bottom before touching code. It tells you what exists, what is decided, what is left, in what order, and the traps.
 
@@ -177,7 +177,7 @@ Planned additions (don't invent other top-level dirs):
 - **Python:** `uv` 0.11 is at `/root/.local/bin/uv`; system Python is 3.13. PyPI and the npm registry are reachable.
 - **Node 22**, npm and npx are available. **Playwright 1.63.0 browsers are preinstalled** (`/opt/pw-browsers`); `e2e/package.json` pins `@playwright/test` to 1.63.0 to match. Don't run `playwright install`.
 - **Git:**
-  - Develop on `ccr-54c96aa6-d4fr0j`; push with `git push -u origin ccr-54c96aa6-d4fr0j` (retry on network errors).
+  - Develop on `ccr-d341c8c9-5tjwje`; push with `git push -u origin ccr-d341c8c9-5tjwje` (retry on network errors).
   - **Don't open a PR** unless the user asks.
   - Commit messages end with the attribution lines the session gives you. They reference requirement and case IDs.
   - Never put model names in commits or files.
@@ -407,4 +407,4 @@ Turn the listed tests green before moving on.
 - Every row in `docs/verification/test-plan.md` and every spec in `e2e-spec-list.md` is ✅.
 - `rules_report.json`, `docs/decision-record.md`, the final `README.md` and the E2E-99 trace are committed.
 - The full security audit has run and its confirmed findings are fixed or listed under known limitations.
-- Everything is pushed to `ccr-54c96aa6-d4fr0j`. The human then makes the repo public, records the video and submits.
+- Everything is pushed to `ccr-d341c8c9-5tjwje`. The human then makes the repo public, records the video and submits.
