@@ -53,3 +53,73 @@ export function formatPercent(rate: number | null): string {
   if (rate === null) return "No To-Dos due";
   return `${rate}%`;
 }
+
+/** The company time zone, used only to display server instants (created, solved, done times). */
+export const COMPANY_TIME_ZONE = "America/Chicago";
+
+const instantDateFormat = new Intl.DateTimeFormat("en-US", {
+  timeZone: COMPANY_TIME_ZONE,
+  month: "short",
+  day: "numeric",
+});
+
+const instantDateTimeFormat = new Intl.DateTimeFormat("en-US", {
+  timeZone: COMPANY_TIME_ZONE,
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+function instantMs(iso: string): number {
+  if (!/(Z|[+-]\d{2}:\d{2})$/.test(iso)) {
+    throw new RangeError(`Expected an ISO-8601 instant with a zone designator, got ${JSON.stringify(iso)}`);
+  }
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) throw new RangeError(`Invalid ISO-8601 instant ${JSON.stringify(iso)}`);
+  return ms;
+}
+
+/** A server instant as its company-time day, "Nov 11" (2026-11-12T05:30Z is still Nov 11 in Chicago). */
+export function instantDateLabel(iso: string): string {
+  return instantDateFormat.format(instantMs(iso));
+}
+
+/** A server instant as company-time day and time, "Nov 11, 9:00 AM". */
+export function instantDateTimeLabel(iso: string): string {
+  return instantDateTimeFormat.format(instantMs(iso));
+}
+
+/** A number as JSON delivered it, in JavaScript's default formatting (3.0 -> "3", 4.5 -> "4.5"). */
+export function numberLabel(value: number): string {
+  return String(value);
+}
+
+/**
+ * A Measurable's goal (contracts.md section 5): "≥ 10", "≤ 3", "2–4" (en dash) or "= 1".
+ * Missing bounds render as "?" rather than throwing, so a malformed row still displays.
+ */
+export function goalLabel(goal: { type: "at_least" | "at_most" | "between" | "exactly"; value?: number; min?: number; max?: number }): string {
+  const n = (v: number | undefined) => (v === undefined || v === null ? "?" : numberLabel(v));
+  switch (goal.type) {
+    case "at_least":
+      return `≥ ${n(goal.value)}`;
+    case "at_most":
+      return `≤ ${n(goal.value)}`;
+    case "between":
+      return `${n(goal.min)}–${n(goal.max)}`;
+    case "exactly":
+      return `= ${n(goal.value)}`;
+  }
+}
+
+/**
+ * A meeting rating average as the server computed it (already one decimal, half up, RULE-7),
+ * shown with exactly one decimal place: 9 -> "9.0", 8.5 -> "8.5". The value is never re-rounded:
+ * only a missing ".0" is added back (JSON drops it). null -> "No ratings yet".
+ */
+export function ratingLabel(rating: number | null): string {
+  if (rating === null) return "No ratings yet";
+  const text = String(rating);
+  return /[.e]/.test(text) ? text : `${text}.0`;
+}

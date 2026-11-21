@@ -1,0 +1,67 @@
+"use client";
+
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+
+import { useIssueHighlight } from "@/features/issues/issue-highlight";
+import { api } from "@/lib/api/endpoints";
+import { queryKeys } from "@/lib/api/query-keys";
+import type { Cell, Id, PlainDate, Scorecard } from "@/lib/api/types";
+
+export function useScorecard(teamId: Id) {
+  return useQuery({ queryKey: queryKeys.scorecard(teamId), queryFn: () => api.scorecard(teamId) });
+}
+
+export interface ScoreEdit {
+  measurableId: Id;
+  week: PlainDate;
+  value: number | null;
+}
+
+function replaceCell(scorecard: Scorecard, edit: { measurableId: Id; week: PlainDate }, update: (c: Cell) => Cell): Scorecard {
+  return {
+    ...scorecard,
+    measurables: scorecard.measurables.map((m) =>
+      m.id !== edit.measurableId
+        ? m
+        : { ...m, cells: m.cells.map((c) => (c.week_start === edit.week ? update(c) : c)) },
+    ),
+  };
+}
+
+/**
+ * Save a score (SC-2). The typed value shows at once; the status stays the server's until the
+ * response arrives with the recomputed one. A refusal restores the previous cell.
+ */
+export function useUpdateScore(teamId: Id) {
+  const queryClient = useQueryClient();
+  const key = queryKeys.scorecard(teamId);
+  return useMutation({
+    mutationFn: (edit: ScoreEdit) => api.putScore(teamId, edit.measurableId, edit.week, edit.value),
+    onMutate: async (edit) => {
+      await queryClient.cancelQueries({ queryKey: key });
+      const previous = queryClient.getQueryData<Scorecard>(key);
+      if (previous) queryClient.setQueryData<Scorecard>(key, replaceCell(previous, edit, (c) => ({ ...c, value: edit.value })));
+      return { previous };
+    },
+    onError: (_error, _edit, context) => {
+      if (context?.previous) queryClient.setQueryData(key, context.previous);
+    },
+    onSuccess: (cell, edit) => {
+      queryClient.setQueryData<Scorecard>(key, (current) => (current ? replaceCell(current, edit, () => cell) : current));
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
+  });
+}
+
+/** Make it an Issue (SC-3): 201 creates, 200 returns the open Issue; either way it is highlighted. */
+export function useMakeIssue(teamId: Id) {
+  const queryClient = useQueryClient();
+  const { setOutcome } = useIssueHighlight();
+  return useMutation({
+    mutationFn: ({ measurableId, week }: { measurableId: Id; week: PlainDate }) =>
+      api.makeIssue(teamId, measurableId, week),
+    onMutate: () => setOutcome(null),
+    onSuccess: (outcome) => setOutcome(outcome),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.resource(teamId, "issues") }),
+  });
+}

@@ -71,3 +71,13 @@ export function sectionElapsedSeconds(
   const elapsedMs = clientNowMs + offsetMs - parseIsoInstant(sectionStartedAtIso);
   return Math.max(0, Math.floor(elapsedMs / 1000));
 }
+
+/**
+ * Milliseconds since the section started, on the server's clock:
+ * clientNowMs + offsetMs - start, never negative. Rendered as the timer's `data-elapsed-ms`
+ * so two browsers can be compared numerically (E2E-21, E2E-30). Whole milliseconds only.
+ */
+export function sectionElapsedMs(sectionStartedAtIso: string, offsetMs: number, clientNowMs: number): number {
+  const elapsedMs = Math.floor(clientNowMs + offsetMs - parseIsoInstant(sectionStartedAtIso));
+  return Math.max(0, elapsedMs);
+}
