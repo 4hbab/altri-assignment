@@ -11,11 +11,15 @@ import type { Me } from "@/lib/api/types";
 /**
  * The header banner (contracts.md section 5): the signed-in user's name, the team switcher (a
  * native select labelled "Team", one option per accessible team, as GET /api/me lists them) and
- * "Sign out".
+ * "Sign out". The placeholder shown for an unknown team is hidden from the option list and the
+ * accessibility tree, so the list still has exactly one option per accessible team.
  */
 export function AppHeader({ me, teamId }: { me: Me; teamId: string }) {
   const router = useRouter();
   const signOut = useSignOut();
+  // On "Team not found" the URL's team is not one of the options. Select a hidden placeholder
+  // instead, so that choosing any listed team (even the first) is a change and navigates.
+  const known = me.teams.some((t) => t.id === teamId);
 
   return (
     <header className="sticky top-0 z-40 border-b bg-background/95 backdrop-blur">
@@ -34,10 +38,15 @@ export function AppHeader({ me, teamId }: { me: Me; teamId: string }) {
           <NativeSelect
             id="team-switcher"
             data-testid="team-switcher"
-            value={teamId}
+            value={known ? teamId : ""}
             onChange={(e) => router.push(`/teams/${encodeURIComponent(e.target.value)}`)}
             className="w-44"
           >
+            {!known && (
+              <option value="" disabled hidden aria-hidden="true">
+                Choose a team
+              </option>
+            )}
             {me.teams.map((t) => (
               <option key={t.id} value={t.id}>
                 {t.name}

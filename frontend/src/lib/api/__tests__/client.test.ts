@@ -102,4 +102,16 @@ describe("apiPath", () => {
   it("URL-encodes each id segment", () => {
     expect(apiPath`/api/teams/${"team lead"}/issues/${"a/b"}`).toBe("/api/teams/team%20lead/issues/a%2Fb");
   });
+
+  it("refuses empty, '.' and '..' segments, which the URL parser would collapse or climb", () => {
+    for (const bad of ["", ".", ".."]) {
+      expect(() => apiPath`/api/teams/${bad}/scorecard`, JSON.stringify(bad)).toThrow(RangeError);
+      expect(() => apiPath`/api/teams/team_lead/issues/${bad}`, JSON.stringify(bad)).toThrow(RangeError);
+    }
+  });
+
+  it("still encodes look-alike segments that are not exactly '.' or '..'", () => {
+    expect(apiPath`/api/teams/${"..."}/issues/${"../me"}`).toBe("/api/teams/.../issues/..%2Fme");
+    expect(apiPath`/api/teams/${"%2e%2e"}`).toBe("/api/teams/%252e%252e");
+  });
 });

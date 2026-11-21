@@ -1,7 +1,8 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 
 import { ErrorAlert } from "@/components/common/error-alert";
 import { useMe } from "@/features/auth/use-session";
@@ -22,13 +23,20 @@ import { useTeamDetail } from "./use-team";
  */
 export function TeamLayout({ teamId, children }: { teamId: string; children: ReactNode }) {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const me = useMe();
   const team = useTeamDetail(teamId, me.isSuccess);
 
   const unauthenticated = isUnauthenticated(me.error) || isUnauthenticated(team.error);
+  const redirected = useRef(false);
   useEffect(() => {
-    if (unauthenticated) router.replace("/");
-  }, [unauthenticated, router]);
+    if (!unauthenticated || redirected.current) return;
+    // The session is gone: drop every cached team resource before leaving, so nothing from it
+    // outlives the session in this tab. Once per mount, so the refetch after clear() cannot loop.
+    redirected.current = true;
+    queryClient.clear();
+    router.replace("/");
+  }, [unauthenticated, router, queryClient]);
 
   const value = useMemo<TeamContextValue | null>(
     () =>

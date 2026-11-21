@@ -71,7 +71,7 @@ export function IssuesSection() {
             variant="ghost"
             size="sm"
             aria-expanded={showSolved}
-            aria-controls="solved-issues"
+            aria-controls={showSolved ? "solved-issues" : undefined}
             onClick={() => setShowSolved((v) => !v)}
           >
             <span aria-hidden="true">{showSolved ? "▾" : "▸"}</span>

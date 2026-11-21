@@ -3,12 +3,20 @@
  * MeetingState arrives: the WebSocket snapshot (`hello`), WebSocket `meeting` pushes, and REST
  * responses to this browser's own actions.
  *
- * Ordering: a REST response can arrive after a newer push (another person acted in between), so a
- * state for the same meeting is applied only if its `server_now` is not older than the last one
- * applied. `time_sync` (a test clock jump) lowers that floor if the clock moved back.
+ * Ordering: one floor per team (the active-meeting key holds one meeting at a time). A state
+ * whose `server_now` is older than the newest one already applied is dropped, whatever its id:
+ * a REST response that arrives after a newer push, or an old meeting's late "ended" state after
+ * a new meeting started. Guards on top of the floor:
+ * - an ended meeting never becomes active again (same id), even with a later `server_now`;
+ * - another meeting's "ended" state never replaces the active meeting on screen;
+ * - the "ended" state of the meeting on screen is always taken, since ending is terminal.
+ * `time_sync` (a test clock jump) lowers the floor when the clock moved back.
  *
- * Clock: every `server_now` received updates the offset (server minus client); the section timer
- * reads it on each tick. The server owns the timer; the client only renders from its timestamps.
+ * Clock: the offset (server minus client) is unknown (`null`) until the first `server_now`
+ * arrives; the section timer renders a placeholder until then. It is updated by `hello`,
+ * `time_sync`, and by states that pass the floor (a stale state's `server_now` was read long
+ * before it arrived, so it would skew the offset). The server owns the timer; the client only
+ * renders from its timestamps.
  */
 import type { QueryClient } from "@tanstack/react-query";
 
@@ -19,21 +27,31 @@ import { clockOffsetMs, parseIsoInstant } from "@/lib/timer";
 
 export type ActiveMeeting = MeetingState | null;
 
+function instantOrNull(iso: string): number | null {
+  try {
+    return parseIsoInstant(iso);
+  } catch {
+    return null;
+  }
+}
+
 export class MeetingSync {
-  private offsetMs = 0;
-  private readonly floors = new Map<Id, number>();
+  private offsetMs: number | null = null;
+  private floor = -Infinity;
 
   constructor(
     private readonly queryClient: QueryClient,
     private readonly teamId: Id,
+    /** The client's wall clock, used only to measure the offset; injectable for tests. */
+    private readonly clientNowMs: () => number = () => Date.now(),
   ) {}
 
-  /** Server clock minus client clock, from the most recent `server_now`. */
-  getOffsetMs(): number {
+  /** Server clock minus client clock, or `null` before the first `server_now` arrived. */
+  getOffsetMs(): number | null {
     return this.offsetMs;
   }
 
-  noteServerNow(serverNow: Instant, receivedAtMs: number = Date.now()): void {
+  noteServerNow(serverNow: Instant, receivedAtMs: number = this.clientNowMs()): void {
     try {
       this.offsetMs = clockOffsetMs(serverNow, receivedAtMs);
     } catch {
@@ -44,8 +62,8 @@ export class MeetingSync {
   /** `time_sync`: recompute the offset and let states after a backwards jump through. */
   timeSync(serverNow: Instant): void {
     this.noteServerNow(serverNow);
-    const now = parseIsoInstant(serverNow);
-    for (const [id, floor] of this.floors) if (floor > now) this.floors.set(id, now);
+    const now = instantOrNull(serverNow);
+    if (now !== null && this.floor > now) this.floor = now;
   }
 
   private get key() {
@@ -56,26 +74,35 @@ export class MeetingSync {
     return this.queryClient.getQueryData<ActiveMeeting>(this.key);
   }
 
-  /** The state to keep when `next` arrives for display. Pure apart from the floor bookkeeping. */
-  reconcile(next: MeetingState): MeetingState {
-    this.noteServerNow(next.server_now);
+  /**
+   * The state to show when `next` arrives: `next` if it is accepted, otherwise the state already
+   * cached (`undefined` when nothing is cached yet). Updates the floor and the offset on accept.
+   */
+  reconcile(next: MeetingState): ActiveMeeting | undefined {
     const prev = this.current();
-    if (prev && prev.id === next.id) {
-      // An ended meeting never becomes active again.
-      if (prev.status === "ended" && next.status === "active") return prev;
-      const endsNow = prev.status === "active" && next.status === "ended";
-      const at = parseIsoInstant(next.server_now);
-      if (!endsNow && at < (this.floors.get(next.id) ?? -Infinity)) return prev;
-      this.floors.set(next.id, at);
-    } else {
-      this.floors.set(next.id, parseIsoInstant(next.server_now));
+    const at = instantOrNull(next.server_now);
+    if (at === null) return prev;
+    const sameMeeting = prev != null && prev.id === next.id;
+    // An ended meeting never becomes active again.
+    if (sameMeeting && prev.status === "ended" && next.status === "active") return prev;
+    // Another meeting's end says nothing about the active one on screen (one active per team).
+    if (prev != null && !sameMeeting && prev.status === "active" && next.status === "ended") return prev;
+    const fresh = at >= this.floor;
+    const endsShown = sameMeeting && prev.status === "active" && next.status === "ended";
+    if (!fresh && !endsShown) return prev;
+    if (fresh) {
+      this.floor = at;
+      this.noteServerNow(next.server_now);
     }
     return next;
   }
 
   /** Apply a MeetingState from a push or a REST response. */
   apply(next: MeetingState): void {
-    this.queryClient.setQueryData<ActiveMeeting>(this.key, this.reconcile(next));
+    const value = this.reconcile(next);
+    if (value !== undefined && value !== this.current()) {
+      this.queryClient.setQueryData<ActiveMeeting>(this.key, value);
+    }
   }
 
   /**
@@ -86,12 +113,12 @@ export class MeetingSync {
    *   on the same page); a fresh page load or remount starts from "no meeting in progress".
    */
   async reconcileSnapshot(next: ActiveMeeting, keepEnded: boolean): Promise<ActiveMeeting> {
-    if (next) return this.reconcile(next);
+    if (next) return this.reconcile(next) ?? null;
     const prev = this.current();
     if (!prev) return null;
     if (prev.status === "ended") return keepEnded ? prev : null;
     try {
-      return this.reconcile(await api.meeting(this.teamId, prev.id));
+      return this.reconcile(await api.meeting(this.teamId, prev.id)) ?? null;
     } catch {
       return null;
     }

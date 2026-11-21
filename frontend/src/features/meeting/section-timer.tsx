@@ -14,6 +14,7 @@ const TICK_MS = 200;
  * The big section timer (MT-5). Elapsed time is derived from the server's `section_started_at`
  * and the server clock offset, never from a client-side stopwatch, so every attendee sees the
  * same value. Over time it shows "+mm:ss" and `data-over-time="true"`; it never advances.
+ * Before the server clock offset is known it shows "--:--" with no `data-elapsed-ms`.
  */
 export function SectionTimer({ meeting }: { meeting: MeetingState }) {
   const { sync } = useTeamRealtime();
@@ -24,9 +25,17 @@ export function SectionTimer({ meeting }: { meeting: MeetingState }) {
     return () => clearInterval(id);
   }, []);
 
-  const elapsedMs = sectionElapsedMs(meeting.section_started_at, sync.getOffsetMs(), clientNow);
-  const { text, overTime } = formatSectionTimer(Math.floor(elapsedMs / 1000), meeting.section_limit_seconds);
+  const offsetMs = sync.getOffsetMs();
+  // Until the first server_now arrives the server clock is unknown: show a placeholder rather
+  // than a value computed from the client's own clock.
+  const elapsedMs = offsetMs === null ? null : sectionElapsedMs(meeting.section_started_at, offsetMs, clientNow);
   const limit = formatSectionTimer(meeting.section_limit_seconds, meeting.section_limit_seconds).text;
+  const { text, overTime } =
+    elapsedMs === null
+      ? { text: "--:--", overTime: false }
+      : formatSectionTimer(Math.floor(elapsedMs / 1000), meeting.section_limit_seconds);
+  const label =
+    elapsedMs === null ? "Syncing the timer" : overTime ? `Over time by ${text.slice(1)}` : `Elapsed ${text} of ${limit}`;
 
   return (
     <div
@@ -40,10 +49,10 @@ export function SectionTimer({ meeting }: { meeting: MeetingState }) {
       </span>
       <span
         data-testid="section-timer"
-        data-elapsed-ms={elapsedMs}
+        data-elapsed-ms={elapsedMs ?? undefined}
         data-over-time={overTime ? "true" : "false"}
         role="timer"
-        aria-label={overTime ? `Over time by ${text.slice(1)}` : `Elapsed ${text} of ${limit}`}
+        aria-label={label}
         className="font-mono text-5xl leading-tight font-bold tabular-nums sm:text-6xl"
       >
         {text}

@@ -12,7 +12,7 @@ import type { PlainDate, Status } from "@/lib/api/types";
 import { weekLabel } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-import { parseScoreInput } from "./score-editor";
+import { parseScoreInput } from "./parse-score";
 import { ScorecardTable, type CellKey } from "./scorecard-table";
 import { useMakeIssue, useScorecard, useUpdateScore } from "./use-scorecard";
 

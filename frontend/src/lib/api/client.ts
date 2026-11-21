@@ -120,8 +120,18 @@ export async function apiRequest<T>(
   return { status: response.status, data: parsed as T };
 }
 
-/** Build an `/api/...` path from literal parts and id segments (each segment is URL-encoded). */
+/** Segments that would change the path's structure once the URL is normalised. */
+const UNSAFE_SEGMENTS = new Set(["", ".", ".."]);
+
+/**
+ * Build an `/api/...` path from literal parts and id segments. Each segment is URL-encoded, and
+ * an empty, "." or ".." segment is refused: encoding leaves those unchanged, and the URL parser
+ * would collapse or climb them (`/api/teams/../me`), reaching a different route.
+ */
 export function apiPath(strings: TemplateStringsArray, ...segments: string[]): string {
+  for (const segment of segments) {
+    if (UNSAFE_SEGMENTS.has(segment)) throw new RangeError(`Invalid API path segment: ${JSON.stringify(segment)}`);
+  }
   return strings.reduce(
     (out, part, i) => out + part + (i < segments.length ? encodeURIComponent(segments[i] ?? "") : ""),
     "",

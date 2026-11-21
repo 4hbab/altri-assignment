@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useEffect, useRef } from "react";
 
 import { ErrorAlert } from "@/components/common/error-alert";
 import { Button } from "@/components/ui/button";
@@ -26,7 +27,18 @@ export function MeetingPage() {
   const { teamId, team } = useTeamContext();
   const meeting = useActiveMeeting(teamId);
   const actions = useMeetingActions(teamId);
-  const actionError = [actions.start, actions.join, actions.advance, actions.rate, actions.end].find((m) => m.isError);
+  const failed = [actions.start, actions.join, actions.advance, actions.rate, actions.end].filter((m) => m.isError);
+  const actionError = failed[0];
+
+  // A refusal is about the state it was made in. Once the meeting moves on (another section, it
+  // ends, or a new one starts), the banner would describe the past, so it is cleared.
+  const phase = meeting.data ? `${meeting.data.id}:${meeting.data.status}:${meeting.data.section}` : "none";
+  const shownPhase = useRef(phase);
+  useEffect(() => {
+    if (shownPhase.current === phase) return;
+    shownPhase.current = phase;
+    for (const mutation of failed) mutation.reset();
+  });
 
   return (
     <main className="mx-auto flex max-w-7xl flex-col gap-5 px-4 py-6 sm:px-6">

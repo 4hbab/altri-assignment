@@ -1,15 +1,18 @@
 "use client";
 
-import { STATUS_CELL_CLASSES, STATUS_LABELS } from "@/components/common/status";
+import { STATUS_CELL_CLASSES, STATUS_GLYPHS, STATUS_LABELS } from "@/components/common/status";
 import type { Cell } from "@/lib/api/types";
-import { numberLabel, weekLabel } from "@/lib/format";
+import { numberLabel } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
+import { editScoreButtonLabel, scoreEditorLabel } from "./cell-label";
 import { ScoreEditor } from "./score-editor";
 
 /**
  * One Scorecard cell (testid `score-cell-{m}-{week}`, `data-status` from the server). Clicking
  * anywhere in it except the Make it an Issue button opens the editor (when editable).
+ * The status is shown as a glyph (the legend's ✓ / ✕ / …) as well as by colour, and named in
+ * the edit button's accessible name (or in screen-reader text when the cell is read-only).
  */
 export function ScoreCell({
   cell,
@@ -34,8 +37,7 @@ export function ScoreCell({
   onCancel: () => void;
   onMakeIssue: () => void;
 }) {
-  const week = weekLabel(cell.week_start);
-  const editorLabel = `Score for ${measurableName}, week of ${week}`;
+  const editorLabel = scoreEditorLabel(measurableName, cell.week_start);
   const valueText = cell.value === null ? null : numberLabel(cell.value);
   const offerIssue = editable && cell.status === "off_track";
 
@@ -77,7 +79,7 @@ export function ScoreCell({
           {editable ? (
             <button
               type="button"
-              aria-label={`Edit ${editorLabel.charAt(0).toLowerCase()}${editorLabel.slice(1)}`}
+              aria-label={editScoreButtonLabel(measurableName, cell.week_start, cell.value, cell.status)}
               onClick={(e) => {
                 e.stopPropagation();
                 onStartEdit();
@@ -89,7 +91,10 @@ export function ScoreCell({
           ) : (
             <span>{valueText ?? <span className="text-muted-foreground/50">–</span>}</span>
           )}
-          <span className="sr-only">{STATUS_LABELS[cell.status]}</span>
+          <span aria-hidden="true" className="w-3 text-center text-[11px] leading-none opacity-80">
+            {STATUS_GLYPHS[cell.status]}
+          </span>
+          {!editable && <span className="sr-only">{STATUS_LABELS[cell.status]}</span>}
         </span>
       )}
     </td>
