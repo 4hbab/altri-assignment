@@ -5,21 +5,35 @@ Request bodies subclass `StrictBody`:
   created_at, team_id, user_id, solved_at, ...) can never be set by a client (API-11b);
 - no type coercion (`strict=True`): `"12"` or `true` for a number, `1` for a boolean or a string -> 422;
 - NaN and +/-Infinity are refused for every float field (`allow_inf_nan=False`).
-Bodies are parsed from JSON with `app.api.body.parse_body`, never by FastAPI itself (see that module for
-why), so JSON-mode strictness applies: ISO date strings are accepted for `date` fields. Caveat: a plain
-`Decimal` field accepts numeric STRINGS ("12", "1e3") even in strict JSON mode, so a number that must be a
-JSON number uses `JsonNumber` (strings and booleans refused, exact Decimal, score bounds), never `Decimal`.
-Strings never contain a NUL byte (`Title`, `Note`, `EntityId`).
+Bodies are decoded by `app.api.body.parse_body` (never by FastAPI itself; see that module for why) with
+JSON numbers that have a fraction or exponent as exact Decimals, then validated in strict Python mode:
+integer fields refuse `2.0`, text fields refuse numbers, and `date` fields would refuse ISO strings (no
+body has one). A number that must be a JSON number uses `JsonNumber` (strings, booleans and non-finite
+values refused, exact Decimal, score bounds), never a plain `Decimal`.
 
-Text fields use the `Title` / `Note` types: trimmed, then 1..200 / 1..2000 characters (contracts.md 4).
+Text fields use the `Title` / `Note` types: trimmed, then 1..200 / 1..2000 characters (contracts.md 4),
+with at least one visible character (not only spaces, zero-width or format characters such as U+200B or
+U+202E) and no control characters (Unicode category Cc: C0, DEL, C1; NUL included). A Note may contain
+line breaks and tabs (a multi-line resolution note); a Title may not. Any other Unicode (accents, CJK,
+emoji, right-to-left scripts) is accepted.
 """
 
 from __future__ import annotations
 
+import unicodedata
+from collections.abc import Callable
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, StringConstraints, WithJsonSchema
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    PlainSerializer,
+    StringConstraints,
+    WithJsonSchema,
+)
 
 TITLE_MAX = 200
 NOTE_MAX = 2000
@@ -28,11 +42,31 @@ ID_MAX = 100
 # No NUL bytes anywhere: Postgres text cannot store them (the driver would raise instead of storing).
 NO_NUL = r"^[^\x00]*$"
 
+NOTE_LAYOUT_CHARACTERS = frozenset("\n\r\t")
+
+
+def _text_checker(allowed_controls: frozenset[str]) -> Callable[[str], str]:
+    def check(value: str) -> str:
+        if any(unicodedata.category(ch) == "Cc" and ch not in allowed_controls for ch in value):
+            raise ValueError("must not contain control characters")
+        # Z* = separators (spaces), C* = control, format (zero-width, bidi overrides), surrogate, private
+        # use and unassigned code points: none of them is something a reader can see.
+        if not any(unicodedata.category(ch)[0] not in "ZC" for ch in value):
+            raise ValueError("must contain a visible character")
+        return value
+
+    return check
+
+
 Title = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=TITLE_MAX, pattern=NO_NUL)
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=TITLE_MAX, pattern=NO_NUL),
+    AfterValidator(_text_checker(frozenset())),
 ]
 Note = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=NOTE_MAX, pattern=NO_NUL)
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=NOTE_MAX, pattern=NO_NUL),
+    AfterValidator(_text_checker(NOTE_LAYOUT_CHARACTERS)),
 ]
 # An id in a request body (e.g. a To-Do's owner_id): a JSON string, never a number. Whether it names a
 # real row of the right team is checked by the route (422 if not, AUTH-5).
@@ -42,13 +76,28 @@ SCORE_LIMIT = Decimal(10) ** 12  # numeric(16,4): |value| < 10^12
 SCORE_PLACES = 4
 
 
+class NonFinite:
+    """`NaN`, `Infinity` or `-Infinity` in a request body's JSON text (not standard JSON). app.api.body
+    decodes them to this marker instead of a float, so the field they were sent for refuses them with a
+    422 on that field: no field type accepts the marker, and JsonNumber names the reason."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def __repr__(self) -> str:
+        return self.text
+
+
 def _json_number(value: object) -> Decimal:
     """A JSON number (never a string or boolean) as its exact Decimal: finite, |v| < 10^12, at most 4
-    decimal places. A float's str() is its shortest repr, which reproduces the number as written for
-    everything numeric(16,4) can hold, so `1.2345` stays 1.2345 and `1.23456` keeps its fifth decimal."""
-    if isinstance(value, bool) or not isinstance(value, int | float):
+    decimal places. Request bodies arrive as int or Decimal (app.api.body), exactly as written."""
+    if isinstance(value, NonFinite):
+        raise ValueError("must be a finite number")
+    if isinstance(value, bool) or not isinstance(value, int | Decimal):
         raise ValueError("must be a JSON number")
-    number = Decimal(str(value))
+    # app.api.body decodes every JSON number with a fraction or exponent as the exact Decimal written
+    # (parse_float=Decimal), never as a float, so no digit is lost or invented before these checks.
+    number = Decimal(value)
     if not number.is_finite():
         raise ValueError("must be a finite number")
     if not abs(number) < SCORE_LIMIT:
@@ -62,6 +111,13 @@ def _json_number(value: object) -> Decimal:
 # A score-like number (contracts.md section 1, "Scores"). Validated before Pydantic's own Decimal parsing,
 # which would accept "12", " 12 " or "1e3" as strings even in strict mode.
 JsonNumber = Annotated[Decimal, BeforeValidator(_json_number), WithJsonSchema({"type": "number"})]
+
+# A stored numeric in a response (scores, goal values). The Scorecard routes render it as an exact JSON
+# number (app/api/exact_json.py). A plain JSON dump falls back to the nearest float, which is exact for
+# every value with at most 15 significant digits.
+ExactNumber = Annotated[
+    Decimal, PlainSerializer(float, return_type=float, when_used="json"), WithJsonSchema({"type": "number"})
+]
 
 Role = Literal["admin", "team_member", "observer"]
 
@@ -142,15 +198,15 @@ class GoalOut(BaseModel):
     """`value` for at_least / at_most / exactly; `min` and `max` for between; the others are null."""
 
     type: GoalType
-    value: float | None = None
-    min: float | None = None
-    max: float | None = None
+    value: ExactNumber | None = None
+    min: ExactNumber | None = None
+    max: ExactNumber | None = None
 
 
 class CellOut(BaseModel):
     measurable_id: str
     week_start: str
-    value: float | None
+    value: ExactNumber | None
     status: Status
 
 
@@ -233,3 +289,95 @@ class RockOut(BaseModel):
     status: RockStatus
     progress_percent: int
     milestones: list[MilestoneOut]  # sorted by due_date, then id
+
+
+# ------------------------------------------------------------------------------------------ meetings
+# contracts.md section 4, "Meetings". Built by app/api/meeting_views.py from the same loaders and rules the
+# rules report uses (INT-1 issues/to-dos during the meeting, INT-3 reviewed week, RULE-7 rating).
+
+Section = Literal["scorecard", "ids", "conclude"]
+
+
+class AgendaItemOut(BaseModel):
+    section: Section
+    title: str
+    minutes: int
+
+
+class AttendeeOut(BaseModel):
+    id: str
+    name: str
+    role: Role
+
+
+class RatingOut(BaseModel):
+    user_id: str
+    rating: int
+
+
+class MeetingStateOut(BaseModel):
+    """The live meeting (or an ended one). The timer is derived from `section_started_at` and the server
+    clock (MT-5): `section_elapsed_seconds` = whole seconds since the section started (stopped at
+    `ended_at` once the meeting has ended, INT-18), `over_time` = elapsed > limit (equal is not over). The
+    server never advances a section by itself."""
+
+    id: str
+    team_id: str
+    status: Literal["active", "ended"]
+    facilitator: UserRef
+    started_at: str
+    ended_at: str | None
+    section: Section
+    section_started_at: str
+    section_limit_seconds: int
+    section_elapsed_seconds: int
+    over_time: bool
+    server_now: str  # millisecond precision
+    agenda: list[AgendaItemOut]
+    attendees: list[AttendeeOut]  # sorted by id
+    ratings: list[RatingOut]  # sorted by user_id
+    average_rating: float | None  # one decimal, half up (RULE-7)
+    scorecard_week: str  # last closed week at the start (INT-3)
+    issues_solved: list[IssueOut]  # during this meeting (INT-1), sorted by id
+    todos_created: list[TodoOut]  # during this meeting (INT-1), in To-Do list order
+
+
+class ActiveMeetingOut(BaseModel):
+    meeting: MeetingStateOut | None
+
+
+class SummaryMeasurableOut(BaseModel):
+    id: str
+    name: str
+    status: Status
+
+
+class SummaryIssueOut(BaseModel):
+    id: str
+    title: str
+
+
+class SummaryTodoOut(BaseModel):
+    id: str
+    title: str
+    owner: UserRef
+
+
+class SummaryOut(BaseModel):
+    """An ended meeting's summary (MT-9). The id lists are sorted as plain strings and the object lists by
+    id. `measurable_status` and the id lists are exactly the rules report's `meetings` block."""
+
+    meeting_id: str
+    team_id: str
+    started_at: str
+    ended_at: str
+    scorecard_week: str
+    measurable_status: dict[str, Status]
+    issues_solved: list[str]
+    todos_created: list[str]
+    attendee_ids: list[str]
+    rating: float | None
+    measurables: list[SummaryMeasurableOut]
+    issues: list[SummaryIssueOut]
+    todos: list[SummaryTodoOut]
+    attendees: list[UserRef]

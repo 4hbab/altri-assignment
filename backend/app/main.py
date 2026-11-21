@@ -9,6 +9,7 @@ only when `settings.app_env == "test"`.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
@@ -19,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from . import clock
 from .api import register_routers
-from .broadcast import NullBroadcaster
+from .broadcast import WebSocketBroadcaster
 from .config import Settings
 from .db import get_db, make_engine, make_session_factory
 from .errors import WriteGuardMiddleware, install_error_handlers
@@ -51,10 +52,15 @@ def register_public_routes(app: FastAPI) -> None:
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     engine = make_engine(settings)
+    # In-process fan-out to the team WebSockets (app/broadcast.py). The registry is per process, so the
+    # API runs as ONE uvicorn worker; several would need a shared bus such as Postgres LISTEN/NOTIFY.
+    broadcaster = WebSocketBroadcaster()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        broadcaster.bind(asyncio.get_running_loop())
         yield
+        broadcaster.shutdown()
         engine.dispose()
 
     app = FastAPI(
@@ -68,7 +74,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.engine = engine
     app.state.session_factory = make_session_factory(engine)
-    app.state.broadcaster = NullBroadcaster()
+    app.state.broadcaster = broadcaster
 
     install_error_handlers(app)
     app.add_middleware(WriteGuardMiddleware, allowed_origins=settings.allowed_origins)

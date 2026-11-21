@@ -28,13 +28,16 @@ app whose routes break these rules (app/api/__init__.py). `json_body(Model)` doc
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Request
 from pydantic import BaseModel, ValidationError
 
 from ..errors import ApiError, validation_details
+from .schemas import NonFinite
 
 MAX_BODY_BYTES = 64 * 1024  # every request body in this API is a few hundred bytes
 
@@ -65,7 +68,13 @@ RawBody = Annotated[RawJson, Depends(read_raw_body)]
 
 def parse_body[M: BaseModel](model: type[M], raw: RawJson) -> M:
     """Validate a JSON body against a strict model: 413 if too large, else 422 with {field, message}
-    details (a body that is missing or not JSON at all is reported on the field "body")."""
+    details (a body that is missing or not JSON at all is reported on the field "body").
+
+    The JSON text is decoded with `parse_float=Decimal`: a number with a fraction or exponent becomes the
+    exact Decimal written, never a binary float, so `999999999999.0003` keeps its last digit and
+    `1.00000000000000001` keeps the decimals that make it invalid (contracts.md section 1, "Scores").
+    The decoded value is then validated in Pydantic's strict Python mode: integer fields refuse a Decimal
+    (`2.0`, `7.5`), text fields refuse numbers, and `JsonNumber` accepts int and Decimal only."""
     if raw.too_large:
         raise ApiError(413, "payload_too_large", "Request body too large")
     if not raw.data.strip():
@@ -76,7 +85,16 @@ def parse_body[M: BaseModel](model: type[M], raw: RawJson) -> M:
             [{"field": "body", "message": "A JSON body is required"}],
         )
     try:
-        return model.model_validate_json(raw.data)
+        data = json.loads(raw.data, parse_float=Decimal, parse_constant=NonFinite)
+    except (ValueError, RecursionError):  # not JSON (UnicodeDecodeError is a ValueError too)
+        raise ApiError(
+            422,
+            "validation_error",
+            "Invalid input",
+            [{"field": "body", "message": "The body must be valid JSON"}],
+        ) from None
+    try:
+        return model.model_validate(data)
     except ValidationError as exc:
         raise ApiError(
             422, "validation_error", "Invalid input", validation_details(exc.errors(include_url=False))

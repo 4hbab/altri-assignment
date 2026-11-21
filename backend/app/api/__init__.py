@@ -15,11 +15,21 @@ from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 from starlette.routing import BaseRoute
 
-from . import issues, scorecard, session, teams, todos
+from . import issues, meetings, realtime, scorecard, session, teams, todos
 from .body import install_openapi
 from .deps import team_context
 
-ROUTERS: tuple[APIRouter, ...] = (session.router, teams.router, scorecard.router, issues.router, todos.router)
+# `realtime` holds only the team WebSocket. It is not an APIRoute, so the route checks below skip it; its
+# handshake does its own session, team and Origin checks (app/api/realtime.py).
+ROUTERS: tuple[APIRouter, ...] = (
+    session.router,
+    teams.router,
+    scorecard.router,
+    issues.router,
+    todos.router,
+    meetings.router,
+    realtime.router,
+)
 
 # (path, parameter name) pairs allowed a type other than `str`. Empty on purpose: a typed path or query
 # parameter is validated by FastAPI before the route's authorization runs.

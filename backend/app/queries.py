@@ -535,3 +535,89 @@ def load_rock_details(conn: Connection, team_id: str, quarter: str) -> list[Rock
         )
         for r in rocks
     ]
+
+
+# ------------------------------------------------------------------------------------------ meetings (live)
+#
+# The meeting page and its WebSocket show one meeting, active or ended, with names. The summary block
+# itself (statuses, Issues solved, To-Dos created, rating) is computed by app/summaries.py from the same
+# fact rows as the rules report.
+
+
+@dataclass(frozen=True)
+class MeetingDetail:
+    id: str
+    team_id: str
+    facilitator_id: str
+    facilitator_name: str
+    started_at: datetime
+    ended_at: datetime | None
+    section: str
+    section_started_at: datetime
+    attendees: tuple[tuple[str, str, str], ...]  # (id, name, role), sorted by id
+    ratings: tuple[tuple[str, int], ...]  # (user_id, rating), sorted by user_id
+
+    @property
+    def row(self) -> MeetingRow:
+        """The fact row app/summaries.py takes. Only meaningful once the meeting has ended."""
+        assert self.ended_at is not None, "a summary needs an ended meeting"
+        return MeetingRow(
+            id=self.id,
+            team_id=self.team_id,
+            started_at=self.started_at,
+            ended_at=self.ended_at,
+            attendee_ids=tuple(a[0] for a in self.attendees),
+            ratings=tuple(r[1] for r in self.ratings),
+        )
+
+
+def load_active_meeting_id(conn: Connection, team_id: str) -> str | None:
+    """The team's active meeting (at most one: partial unique index on meetings(team_id))."""
+    return conn.execute(
+        select(Meeting.id).where(Meeting.team_id == team_id, Meeting.ended_at.is_(None))
+    ).scalar_one_or_none()
+
+
+def load_meeting_detail(conn: Connection, team_id: str, meeting_id: str) -> MeetingDetail | None:
+    """Meeting `meeting_id` of team `team_id` (None if there is no such meeting IN THAT TEAM), with its
+    facilitator, attendees and ratings."""
+    m = conn.execute(
+        select(
+            Meeting.id,
+            Meeting.team_id,
+            Meeting.started_at,
+            Meeting.ended_at,
+            Meeting.section,
+            Meeting.section_started_at,
+            User.id.label("facilitator_id"),
+            User.name.label("facilitator_name"),
+        )
+        .join(User, User.id == Meeting.facilitator_id)
+        .where(Meeting.team_id == team_id, Meeting.id == meeting_id)
+    ).one_or_none()
+    if m is None:
+        return None
+    attendees = conn.execute(
+        select(User.id, User.name, User.role)
+        .join(MeetingAttendee, MeetingAttendee.user_id == User.id)
+        .where(MeetingAttendee.meeting_id == m.id)
+        .order_by(User.id)
+    ).all()
+    ratings = conn.execute(
+        select(MeetingRating.user_id, MeetingRating.rating)
+        .where(MeetingRating.meeting_id == m.id)
+        .order_by(MeetingRating.user_id)
+    ).all()
+    return MeetingDetail(
+        id=m.id,
+        team_id=m.team_id,
+        facilitator_id=m.facilitator_id,
+        facilitator_name=m.facilitator_name,
+        started_at=utc(m.started_at),
+        ended_at=None if m.ended_at is None else utc(m.ended_at),
+        section=m.section,
+        section_started_at=utc(m.section_started_at),
+        # Sorted in Python, as plain strings: the database collation (e.g. en_US) may order differently.
+        attendees=tuple(sorted((a.id, a.name, a.role) for a in attendees)),
+        ratings=tuple(sorted((r.user_id, int(r.rating)) for r in ratings)),
+    )

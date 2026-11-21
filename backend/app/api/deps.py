@@ -164,16 +164,26 @@ RESOURCE_NAMES: dict[type, str] = {
 
 
 def get_in_team[TeamScoped: (Measurable, Issue, Todo, Meeting)](
-    db: Session, model: type[TeamScoped], team_id: str, resource_id: str, *, for_update: bool = False
+    db: Session,
+    model: type[TeamScoped],
+    team_id: str,
+    resource_id: str,
+    *,
+    for_update: bool = False,
+    for_share: bool = False,
 ) -> TeamScoped:
     """The row `resource_id` of `model` in team `team_id`, else 404 `"<Resource> not found"`, the same for
     an unknown id and for another team's id (AUTH-3, INT-8). `for_update` locks the row (SELECT ... FOR
-    UPDATE) for a read-modify-write. An id that cannot exist (NUL byte, too long) is the same 404."""
+    UPDATE) for a read-modify-write; `for_share` takes a shared lock (FOR SHARE), so the row cannot change
+    (e.g. a meeting cannot end) until this transaction ends. An id that cannot exist (NUL byte, too long)
+    is the same 404."""
     if not is_lookup_id(resource_id):
         raise not_found(f"{RESOURCE_NAMES[model]} not found")
     stmt = select(model).where(model.team_id == team_id, model.id == resource_id)
     if for_update:
         stmt = stmt.with_for_update()
+    elif for_share:
+        stmt = stmt.with_for_update(read=True)
     row = db.execute(stmt).scalar_one_or_none()
     if row is None:
         raise not_found(f"{RESOURCE_NAMES[model]} not found")

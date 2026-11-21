@@ -9,11 +9,15 @@ The routes are added to the app itself (not through `include_router`), so they a
 
 from __future__ import annotations
 
+import logging
+import time
 from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Request, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictInt
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from . import clock, seed
@@ -23,6 +27,16 @@ from .db import get_db
 
 PREFIX = "/api/__test__"
 MAX_ADVANCE_SECONDS = 10 * 366 * 24 * 3600
+
+log = logging.getLogger(__name__)
+
+# The reset TRUNCATEs every table, which needs an ACCESS EXCLUSIVE lock on each. A request still in flight
+# (e.g. from the previous test's browser) holds shared locks and may take them in another order, so the
+# reset can deadlock with it (Postgres then aborts one side) or wait behind it. The reset therefore bounds
+# its lock wait and retries a few times on a deadlock or lock timeout instead of answering 500.
+RESET_ATTEMPTS = 6
+RESET_LOCK_TIMEOUT = "3s"
+RETRYABLE_SQLSTATES = frozenset({"40P01", "55P03", "40001"})  # deadlock, lock_not_available, serialization
 
 DB = Annotated[Session, Depends(get_db)]
 
@@ -64,8 +78,20 @@ def register(app: FastAPI) -> None:
     def reset(request: Request, db: DB, body: ResetBody | None = None) -> Response:
         """Reload the seed (sessions cleared) and pin the clock to `now` (default APP_NOW)."""
         now: datetime = body.now if body is not None and body.now is not None else _settings(request).app_now
-        seed.reset(db, seed.load_seed_file(), now)
-        db.commit()
+        data = seed.load_seed_file()
+        for attempt in range(1, RESET_ATTEMPTS + 1):
+            try:
+                db.execute(text(f"SET LOCAL lock_timeout = '{RESET_LOCK_TIMEOUT}'"))
+                seed.reset(db, data, now)
+                db.commit()
+                break
+            except DBAPIError as exc:
+                db.rollback()
+                sqlstate = getattr(exc.orig, "sqlstate", None)
+                if sqlstate not in RETRYABLE_SQLSTATES or attempt == RESET_ATTEMPTS:
+                    raise
+                log.warning("test reset attempt %d hit %s; retrying", attempt, sqlstate)
+                time.sleep(0.05 * attempt)
         broadcaster = _broadcaster(request)
         broadcaster.reset()
         broadcaster.time_sync(now)

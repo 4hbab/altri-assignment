@@ -51,10 +51,10 @@ from .schemas import (
 # ------------------------------------------------------------------------------------------ numbers
 
 
-def number(value: Decimal | None) -> float | None:
-    """A stored numeric (numeric(16,4), at most 4 decimals, |v| < 10^12) as a JSON number. Its shortest
-    float representation reproduces the decimal (3.0000 -> 3.0, 4.5000 -> 4.5): no float noise."""
-    return None if value is None else float(value)
+def number(value: Decimal | None) -> Decimal | None:
+    """A stored numeric (numeric(16,4), at most 4 decimals, |v| < 10^12), kept exact. The Scorecard routes
+    write it as an exact JSON number (app/api/exact_json.py): 3.0000 -> 3.0, 4.5000 -> 4.5."""
+    return value
 
 
 def goal_out(goal: Goal) -> GoalOut:

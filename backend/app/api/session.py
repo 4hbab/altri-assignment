@@ -64,6 +64,8 @@ def sign_in(request: Request, response: Response, db: DB, raw: RawBody) -> UserO
     token = secrets.token_urlsafe(32)
     db.add(SessionRow(id=hash_token(token), user_id=user.id, created_at=now, revoked_at=None))
     db.commit()
+    if previous is not None:
+        request.app.state.broadcaster.close_session(previous.session_id)
     response.set_cookie(SESSION_COOKIE, token, **_cookie_options(request))  # type: ignore[arg-type]
     return UserOut(id=user.id, name=user.name, role=user.role)  # type: ignore[arg-type]
 
@@ -84,6 +86,8 @@ def sign_out(request: Request, user: CurrentUser, db: DB) -> Response:
         .values(revoked_at=now)
     )
     db.commit()
+    # Sockets opened with this session stop receiving team data too (they were authorized by it).
+    request.app.state.broadcaster.close_session(user.session_id)
     response = Response(status_code=204)
     response.delete_cookie(SESSION_COOKIE, **_cookie_options(request))  # type: ignore[arg-type]
     return response
