@@ -51,15 +51,12 @@ You are picking up a take-home assessment that is fully specified and fully test
 | Test suites | ✅ written and **red by design** (no app yet). Counts in section 7. |
 | Verification gate | ✅ `scripts/verify.sh` (stages oracle, backend, frontend, report, e2e) |
 | Review agents | ✅ `.claude/agents/{implementor,code-reviewer,security-reviewer}.md`; vendored Cloudflare security-audit skill |
-| **Backend app (`backend/app/`)** | ❌ not started |
-| **Frontend app (`frontend/` except two test files)** | ❌ not started |
-| **docker-compose.yml, docker-compose.test.yml, Dockerfiles** | ❌ not started |
-| rules_report.json, decision record, final README, E2E-99 trace | ❌ not started |
+| Backend app (`backend/app/`) | ✅ steps 0–6 built, every slice reviewed (code + security) and fixed |
+| Frontend app (`frontend/`) | ✅ step 7 built, reviewed and fixed |
+| docker-compose.yml, docker-compose.test.yml, Dockerfiles, nginx | ✅ written (not run here: no Docker daemon); `scripts/native-stack.sh` runs the same stack natively |
+| rules_report.json, decision record, README, E2E-99 trace | ✅ committed (README and decision record drafts pending the final audit) |
 
-**Running `scripts/verify.sh` today:**
-- `oracle` passes.
-- `backend`, `frontend` and `e2e` fail, because the app and stack don't exist yet.
-- `report` is skipped until `backend/app/rules_report.py` exists.
+**Running `scripts/verify.sh --strict` today** (native stack exports, see `scripts/native-stack.sh`): every stage PASS — oracle 11/11; backend ruff + mypy + 1113 pytest; frontend lint + typecheck + Vitest 106 + build; report at 12 dates + committed `rules_report.json`; e2e 38/38.
 
 ## 3. Decisions already made (do not reopen without the user)
 

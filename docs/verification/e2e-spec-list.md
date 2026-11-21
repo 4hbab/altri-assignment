@@ -5,6 +5,8 @@ This is the full list of end-to-end specs, written so each one can be implemente
 - Test titles must start with the spec ID (e.g. `test('E2E-22 facilitator advances, follower follows', …)`).
 - Requirement IDs refer to [`../requirements.md`](../requirements.md).
 
+**Status:** all E2E-01..32 (incl. 12b, 14b, 25b, 26b) ✅ passing in `scripts/verify.sh --strict` (38 specs); E2E-99 ✅ fails by design, trace committed in `docs/verification/artifacts/`.
+
 **Priorities:**
 - **P0**: required by the brief. The brief requires exactly one spec: **E2E-22**.
 - **P1**: the core journey. These carry the 15% usability and 20% real-time weighting.
