@@ -176,7 +176,7 @@ api_up() {
   (
     cd "$BACKEND"
     setsid nohup "$py" -m uvicorn --factory app.main:create_app \
-      --host 127.0.0.1 --port "$API_PORT" --workers 1 --no-access-log \
+      --host 127.0.0.1 --port "$API_PORT" --workers 1 --no-access-log --ws-max-size 4096 \
       >>"$STATE/api.log" 2>&1 </dev/null &
     echo $! >"$API_PID"
   )

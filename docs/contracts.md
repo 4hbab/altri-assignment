@@ -7,7 +7,7 @@ Requirement IDs refer to `docs/requirements.md`. Case IDs (RT, API, DB, E2E) ref
 
 - **Ids** are strings. Seed ids are kept (`u1`, `m1`, `t12`). New rows get server-generated ids that are unique and never collide with the seed (e.g. `i_<uuid>`). Clients must not assume a format.
 - **Timestamps** in JSON are ISO 8601 UTC with a `Z` suffix, second precision: `2026-11-11T15:00:00Z`. Exception: `server_now` (in `MeetingState`, `hello`, `time_sync`) and `GET /api/clock` use **millisecond** precision (`2026-11-11T15:00:00.123Z`), so browsers can agree on timers to well under a second. The test-only clock endpoints echo `{"now"}` at second precision. Stored record timestamps (`created_at`, `solved_at`, `done_at`, `started_at`, …) are truncated to whole seconds when written, so ordering ties (API-32b) are decided by the documented tie-breaks. **Dates** are `YYYY-MM-DD` in company time.
-- **Scores** are JSON numbers. The backend stores them as `numeric(16,4)`, and they round-trip without float noise (`3.0` → `3.0`, `4.5` → `4.5`). Input must be a finite JSON number (not a string, boolean, `NaN` or `Infinity`), with |value| < 10^12 and at most 4 decimal places, else 422.
+- **Scores** are JSON numbers. The backend stores them as `numeric(16,4)`, and they round-trip without float noise (`3.0` → `3.0`, `4.5` → `4.5`). Input must be a finite JSON number (not a string, boolean, `NaN` or `Infinity`), with |value| < 10^12 and at most 4 decimal places, else 422 on `value` (whatever the exponent: `1e1000000` is a 422, never a 500). Trailing zeros past the 4th place are not precision and are accepted (`1.50000` is stored as 1.5).
 - **Request bodies are strict**: unknown fields → 422 (Pydantic `extra="forbid"`), and no type coercion (`"12"` or `true` for a number → 422). Fields the server owns (`owner_id` on Issue create, `due_date`, `done_at`, `created_at`, `team_id`, `user_id`, `solved_at`) can never be set by a client.
 - **Check order**: authentication (401), then team access (404, identical for "other team" and "doesn't exist"), then the resource inside the team (404), then role and position (403), then input (422), then state (409). So an Observer of another team gets 404, never 403 (INT-8).
 - **Errors** always use one envelope:
@@ -140,7 +140,7 @@ Table and column names are fixed. Constraint names are free. **Every listed colu
 | `milestones` | `id` PK, `rock_id` FK, `title`, `due_date` date, `done` bool |
 | `issues` | `id` PK, `team_id` FK, `title` (non-blank), `owner_id` FK, `priority` int null **check 1..5**, `created_at` timestamptz, `solved_at` timestamptz null, `resolution_note` text null (**check: solved_at and non-blank note both null or both set**), `source_measurable_id` null, `source_week_start` date null (both or neither), `solved_in_meeting_id` null, **FK (team_id, solved_in_meeting_id) → meetings(team_id, id)**; UNIQUE(team_id, id); **FK (team_id, source_measurable_id) → measurables(team_id, id)**; **partial UNIQUE(source_measurable_id, source_week_start) WHERE solved_at IS NULL** |
 | `todos` | `id` PK, `team_id` FK, `title` non-blank, `owner_id` FK, `due_date` date, `done_at` timestamptz null, `created_at` timestamptz, `source_issue_id` null, `created_in_meeting_id` null, **FK (team_id, created_in_meeting_id) → meetings(team_id, id)**; **FK (team_id, source_issue_id) → issues(team_id, id)** |
-| `meetings` | `id` PK, `team_id` FK, `facilitator_id` FK, `started_at`, `ended_at` null, `section` ∈ {`scorecard`,`ids`,`conclude`}, `section_started_at`; check ended_at ≥ started_at; **partial UNIQUE(team_id) WHERE ended_at IS NULL**; UNIQUE(team_id, id) |
+| `meetings` | `id` PK, `team_id` FK, `facilitator_id` FK, `started_at`, `ended_at` null, `section` ∈ {`scorecard`,`ids`,`conclude`}, `section_started_at`; check ended_at ≥ started_at; **partial UNIQUE(team_id) WHERE ended_at IS NULL**; UNIQUE(team_id, id). Extra column (not used by the DB-* tests): `links_recorded` boolean NOT NULL DEFAULT false, true for meetings the app starts (INT-1). |
 | `meeting_attendees` | `meeting_id` FK, `user_id` FK, `joined_at`; PK(meeting_id, user_id) |
 | `meeting_ratings` | `meeting_id` FK, `user_id` FK, `rating` int **check 1..10**, `updated_at`; **PK(meeting_id, user_id)** |
 | `app_clock` | `id` PK check (id = 1), `base_instant` timestamptz, `wall_anchor` timestamptz (INT-4) |
@@ -228,7 +228,9 @@ Rock = {"id","title","owner":{"id","name"},"quarter","status": RockStatus,"progr
 ```
 MeetingState = {"id","team_id","status": "active"|"ended","facilitator":{"id","name"},
   "started_at": ts,"ended_at": ts|null,"section": "scorecard"|"ids"|"conclude",
-  "section_started_at": ts,"section_limit_seconds": int,"section_elapsed_seconds": int (>= 0),
+  "section_started_at": ts,"section_limit_seconds": int,
+  "section_elapsed_seconds": int (>= 0),          # server now - section_started_at; for an ended meeting
+                                                  # it stops at ended_at (INT-18)
   "over_time": bool,                              # section_elapsed_seconds > section_limit_seconds (equal is not over)
   "server_now": ts,
   "agenda":[{"section":"scorecard","title":"Scorecard","minutes":5},
@@ -252,6 +254,8 @@ Summary = {"meeting_id","team_id","started_at","ended_at","scorecard_week",
   - The `l10_session` cookie is required. Without it the socket is closed with **4401**.
   - The team must be accessible. Otherwise it closes with **4404**.
   - An `Origin` that is present but not in `allowed_origins` (exact match, no prefix matching) closes with **4403**. A missing `Origin` is accepted: browsers always send it, so cross-site WebSocket hijacking needs a present, foreign Origin; a non-browser client has to hold a valid session cookie anyway.
+  - A session revoked (sign-out, re-sign-in) or a test reset while the handshake was in flight closes with **4401**, like a revocation after connecting.
+  - A session may hold at most **8** open sockets (across its teams); the next one closes with **4429** (try again after closing another tab). Client frames larger than 4 KiB are refused by the server (uvicorn `--ws-max-size 4096`).
 - **Server → client:**
   - `{"type":"hello","server_now","meeting": MeetingState|null}` immediately on connect. This is the snapshot.
   - `{"type":"meeting","meeting": MeetingState}` after every committed meeting change, **and** after any data change that alters an active meeting's `issues_solved`, `todos_created` or `ratings` (so Conclude stays live, API-49b).

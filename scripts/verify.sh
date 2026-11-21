@@ -58,10 +58,13 @@ REPORT_DATES="
 2026-11-02T05:30:00Z
 2026-11-04T15:50:00Z
 2027-01-04T15:00:00Z
+2027-01-20T15:00:00Z
+2027-02-01T15:00:00Z
 "
 # Respectively: seed default; still Nov 10 local; Nov 11 00:00 local; last second of week Nov 9;
 # week Nov 16 begins; last minute of week Oct 19 (CDT side of DST); Mon Oct 26 00:00 CDT;
-# the instant t11 was done (DST night, mt2 not held yet); mid-mt2 (INT-2); next quarter (INT-12).
+# the instant t11 was done (DST night, mt2 not held yet); mid-mt2 (INT-2); next quarter (INT-12);
+# mt1's reviewed week (Oct 19) has left the 13-week window; both seeded meetings' reviewed weeks have left it.
 LOCK_WAIT_SECONDS=${LOCK_WAIT_SECONDS:-1800}
 # ------------------------------------------------------------ END CONFIG
 

@@ -104,6 +104,7 @@ def upgrade() -> None:
         sa.Column("ended_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("section", sa.Text(), nullable=False),
         sa.Column("section_started_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("links_recorded", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.CheckConstraint("section IN ('scorecard', 'ids', 'conclude')", name=op.f("ck_meetings_section")),
         sa.CheckConstraint("ended_at >= started_at", name=op.f("ck_meetings_ended_after_started")),
         sa.ForeignKeyConstraint(

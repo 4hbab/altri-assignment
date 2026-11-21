@@ -72,8 +72,9 @@ Note = Annotated[
 # real row of the right team is checked by the route (422 if not, AUTH-5).
 EntityId = Annotated[str, StringConstraints(min_length=1, max_length=ID_MAX, pattern=NO_NUL)]
 
-SCORE_LIMIT = Decimal(10) ** 12  # numeric(16,4): |value| < 10^12
+SCORE_LIMIT_DIGITS = 12  # numeric(16,4): |value| < 10^12
 SCORE_PLACES = 4
+SCORE_STEP = Decimal(1).scaleb(-SCORE_PLACES)  # Decimal("0.0001")
 
 
 class NonFinite:
@@ -88,11 +89,35 @@ class NonFinite:
         return self.text
 
 
+class OutOfRange:
+    """A JSON number whose exponent is beyond what Python's decimal module can represent at all (e.g.
+    `1E+9999999999999999999999`). app.api.body decodes it to this marker, so JsonNumber refuses it with the
+    range message (422 on that field) instead of the decoder raising."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def __repr__(self) -> str:
+        return self.text
+
+
+RANGE_MESSAGE = "must be greater than -10^12 and less than 10^12"
+
+
 def _json_number(value: object) -> Decimal:
     """A JSON number (never a string or boolean) as its exact Decimal: finite, |v| < 10^12, at most 4
-    decimal places. Request bodies arrive as int or Decimal (app.api.body), exactly as written."""
+    decimal places. Request bodies arrive as int or Decimal (app.api.body), exactly as written.
+
+    Only exact operations are used before the value is known to be in range: `adjusted()` (the exponent
+    of the most significant digit) and the digit tuple, never `abs()`, `normalize()` or a comparison with
+    context arithmetic, which overflow or round for exponents like `1e1000000`. Trailing zeros past the 4th
+    place are not precision (`1.50000` is 1.5), so they are accepted. The result is the value quantized to
+    exactly 4 places, which is what numeric(16,4) stores (and what Postgres can parse, unlike `0E+1000000`).
+    """
     if isinstance(value, NonFinite):
         raise ValueError("must be a finite number")
+    if isinstance(value, OutOfRange):
+        raise ValueError(RANGE_MESSAGE)
     if isinstance(value, bool) or not isinstance(value, int | Decimal):
         raise ValueError("must be a JSON number")
     # app.api.body decodes every JSON number with a fraction or exponent as the exact Decimal written
@@ -100,12 +125,22 @@ def _json_number(value: object) -> Decimal:
     number = Decimal(value)
     if not number.is_finite():
         raise ValueError("must be a finite number")
-    if not abs(number) < SCORE_LIMIT:
-        raise ValueError("must be greater than -10^12 and less than 10^12")
-    exponent = number.as_tuple().exponent
-    if not isinstance(exponent, int) or exponent < -SCORE_PLACES:
-        raise ValueError(f"can have at most {SCORE_PLACES} decimal places")
-    return number
+    sign, digits, exponent = number.as_tuple()
+    assert isinstance(exponent, int)  # finite
+    is_zero = not any(digits)
+    # |v| < 10^12  <=>  v == 0 or its most significant digit is at most the 10^11 place.
+    if not is_zero and number.adjusted() >= SCORE_LIMIT_DIGITS:
+        raise ValueError(RANGE_MESSAGE)
+    if exponent < -SCORE_PLACES:
+        extra = -SCORE_PLACES - exponent  # digits written past the 4th decimal place
+        if any(digits[-extra:]):
+            raise ValueError(f"can have at most {SCORE_PLACES} decimal places")
+        digits = digits[:-extra] or (0,)  # only zeros there: drop them, exactly
+        exponent = -SCORE_PLACES
+    if is_zero:
+        return Decimal(0).quantize(SCORE_STEP)
+    # In range with at most 4 places: at most 16 significant digits, so the quantize below is exact.
+    return Decimal((sign, digits, exponent)).quantize(SCORE_STEP)
 
 
 # A score-like number (contracts.md section 1, "Scores"). Validated before Pydantic's own Decimal parsing,

@@ -3,8 +3,9 @@ MT-8, MT-9, INT-1, INT-3, RULE-7).
 
 Every computed value comes from the functions the rules report uses, so a meeting reads the same here, on
 the WebSocket and in the report:
-- Issues solved / To-Dos created during the meeting: app.summaries.solved_during / created_during (INT-1;
-  an active meeting's window is open-ended), applied to the as-of-now fact rows of app/queries.py;
+- Issues solved / To-Dos created during the meeting: app.summaries.solved_during / created_during (INT-1:
+  the stored links of a meeting the app started; the seeded meetings' window), applied to the as-of-now
+  fact rows of app/queries.py;
 - the reviewed week and its statuses: app.summaries.reviewed_week / meeting_summary (INT-3, RULE-1);
 - the average rating: app.domain.rules.meeting_rating, half up to one decimal (RULE-7).
 
@@ -68,8 +69,8 @@ def section_elapsed_seconds(d: MeetingDetail, now: datetime) -> int:
 
 def state_from_detail(db: Session, d: MeetingDetail, now: datetime) -> MeetingStateOut:
     conn = db.connection()
-    solved_ids = solved_during(load_issues(conn, [d.team_id], now), d.id, d.started_at, d.ended_at)
-    created_ids = created_during(load_todos(conn, [d.team_id], now), d.id, d.started_at, d.ended_at)
+    solved_ids = solved_during(load_issues(conn, [d.team_id], now), d)
+    created_ids = created_during(load_todos(conn, [d.team_id], now), d)
     elapsed = section_elapsed_seconds(d, now)
     limit = SECTION_LIMIT_SECONDS[d.section]
     return MeetingStateOut(

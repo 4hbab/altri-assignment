@@ -14,6 +14,13 @@ Shape:
   scheduled. Two concurrent meeting changes therefore reach the loop in the order their states were read,
   so the last message a client receives is never older than the last commit. The `hello` snapshot of a new
   socket is read and queued under the same lock, so nothing it already contains arrives after it as stale.
+- Registration races. A socket is authorized (session and team read from the database, in the threadpool)
+  before its registration reaches the loop, so a sign-out or a test reset can land in between. The loop
+  therefore remembers revoked session ids for REVOKED_TTL_S (far longer than any handshake) and counts
+  resets (`generation`, read on the loop BEFORE the handshake authorizes): a registration whose session was
+  revoked, or whose handshake began before the last reset, is closed 4401 instead of receiving team data.
+- At most MAX_SOCKETS_PER_SESSION registered sockets per session (a browser needs one per open tab); the
+  next one is closed 4429, so one session cannot pile up sockets and queues in the process.
 - Single API process: the registry lives in memory, so the stack runs one uvicorn worker. More workers (or
   hosts) would need a shared bus, e.g. Postgres LISTEN/NOTIFY, fanning out to each process's registry.
 
@@ -41,11 +48,15 @@ log = logging.getLogger(__name__)
 QUEUE_SIZE = 100  # messages buffered per socket before it counts as too slow and is closed
 SEND_TIMEOUT_S = 10.0
 CLOSE_TIMEOUT_S = 2.0
+REVOKED_TTL_S = 60.0  # how long a revoked session id is remembered (covers a handshake in flight)
+MAX_SOCKETS_PER_SESSION = 8
 
-# Close codes (contracts.md section 4): 4401 no valid session, 4403 foreign Origin, 4404 team not accessible.
+# Close codes (contracts.md section 4): 4401 no valid session, 4403 foreign Origin, 4404 team not accessible,
+# 4429 too many sockets for this session.
 CLOSE_UNAUTHENTICATED = 4401
 CLOSE_FORBIDDEN_ORIGIN = 4403
 CLOSE_NOT_FOUND = 4404
+CLOSE_TOO_MANY = 4429
 CLOSE_TRY_AGAIN = 1013  # too slow to keep up: reconnect and resnapshot
 
 
@@ -95,12 +106,14 @@ def encode(message: dict[str, Any]) -> str:
 
 
 class Connection:
-    """One accepted team socket. Only the event loop thread touches it."""
+    """One accepted team socket. Only the event loop thread touches it. `generation` is the broadcaster's
+    reset count read before the handshake authorized the socket (see the module docstring)."""
 
-    def __init__(self, websocket: WebSocket, team_id: str, session_id: str) -> None:
+    def __init__(self, websocket: WebSocket, team_id: str, session_id: str, generation: int) -> None:
         self.websocket = websocket
         self.team_id = team_id
         self.session_id = session_id
+        self.generation = generation
         self.queue: asyncio.Queue[str] = asyncio.Queue(maxsize=QUEUE_SIZE)
         self.closed = False
         self._sender: asyncio.Task[None] | None = None
@@ -148,6 +161,9 @@ class WebSocketBroadcaster:
         self._teams: dict[str, set[Connection]] = {}
         self._locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
+        # Loop-owned, like _teams: resets so far, and revoked session id -> loop.time() of the revocation.
+        self._generation = 0
+        self._revoked: dict[str, float] = {}
 
     # -- lifecycle (called on the loop) ---------------------------------------------------------------
 
@@ -157,6 +173,19 @@ class WebSocketBroadcaster:
     def shutdown(self) -> None:
         self._close_all(1001)
         self._loop = None
+
+    @property
+    def generation(self) -> int:
+        """The number of resets so far. Read on the loop, before a handshake authorizes its socket."""
+        return self._generation
+
+    def connections(self, team_id: str) -> frozenset[Connection]:
+        """The team's registered sockets (on the loop; for tests and diagnostics)."""
+        return frozenset(self._teams.get(team_id, ()))
+
+    def revoked_count(self) -> int:
+        """How many revoked session ids are remembered (on the loop; for tests and diagnostics)."""
+        return len(self._revoked)
 
     # -- thread side ----------------------------------------------------------------------------------
 
@@ -186,7 +215,7 @@ class WebSocketBroadcaster:
         )
 
     def reset(self) -> None:
-        self._schedule(self._close_all, CLOSE_UNAUTHENTICATED)
+        self._schedule(self._reset)
 
     def close_session(self, session_id: str) -> None:
         self._schedule(self._close_session, session_id)
@@ -201,6 +230,21 @@ class WebSocketBroadcaster:
 
     def _register(self, conn: Connection, hello: str) -> None:
         if conn.closed:
+            return
+        self._prune_revoked()
+        if conn.session_id in self._revoked or conn.generation != self._generation:
+            # Signed out, or reset, after this socket's handshake read its session: it is not authorized.
+            conn.close(CLOSE_UNAUTHENTICATED)
+            return
+        same_session = sum(  # sockets already closed (e.g. 1013) but not yet detached do not count
+            1
+            for peers in self._teams.values()
+            for c in peers
+            if c.session_id == conn.session_id and not c.closed
+        )
+        if same_session >= MAX_SOCKETS_PER_SESSION:
+            log.info("refusing a socket of team %s: %d open for its session", conn.team_id, same_session)
+            conn.close(CLOSE_TOO_MANY)
             return
         conn.offer(hello)
         conn.start()
@@ -230,7 +274,21 @@ class WebSocketBroadcaster:
                 conn.close(code)
             self._teams.pop(team_id, None)
 
+    def _reset(self) -> None:
+        self._generation += 1
+        self._close_all(CLOSE_UNAUTHENTICATED)
+
+    def _prune_revoked(self) -> None:
+        if not self._revoked:
+            return
+        cutoff = asyncio.get_running_loop().time() - REVOKED_TTL_S
+        for session_id, revoked_at in list(self._revoked.items()):
+            if revoked_at < cutoff:
+                del self._revoked[session_id]
+
     def _close_session(self, session_id: str) -> None:
+        self._prune_revoked()
+        self._revoked[session_id] = asyncio.get_running_loop().time()
         for peers in list(self._teams.values()):
             for conn in list(peers):
                 if conn.session_id == session_id:

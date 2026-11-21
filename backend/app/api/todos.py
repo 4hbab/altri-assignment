@@ -46,8 +46,8 @@ def set_done(request: Request, ctx: TeamCtx, db: DB, raw: RawBody, todo_id: str)
     todo = get_in_team(db, Todo, ctx.team_id, todo_id)
     require_writer(ctx)
     body = parse_body(TodoDoneIn, raw)
+    meeting = active_meeting_id(db, ctx.team_id)  # FOR SHARE first, then the clock (as in issues.py)
     now = record_now(db)
-    meeting = active_meeting_id(db, ctx.team_id)
     done_at = case((Todo.done_at.is_(None), now), else_=Todo.done_at) if body.done else None
     db.execute(
         update(Todo)

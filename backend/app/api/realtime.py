@@ -9,7 +9,12 @@ Handshake. The socket is accepted first, so a refusal is a close code the client
    Origin, and a non-browser client must hold a valid session cookie anyway (API-22b);
 2. the `l10_session` cookie must name a live session (deps.resolve_session), else close 4401;
 3. the team must be one the user can access (deps.find_accessible_team, the same rule as REST: a missing
-   team and another team's are identical), else close 4404.
+   team and another team's are identical), else close 4404;
+4. at registration (on the event loop): a session revoked, or a test reset, since step 2 closes 4401, and a
+   session that already has MAX_SOCKETS_PER_SESSION sockets open closes 4429 (app/broadcast.py).
+
+Client frames are capped at 4 KiB by the server (uvicorn `--ws-max-size 4096`, Dockerfile and
+scripts/native-stack.sh); a ping is 15 bytes.
 
 Then the server sends `{"type":"hello","server_now","meeting": MeetingState|null}` (the snapshot a late
 joiner, a refresh or a reconnect starts from, MT-7) and from then on every team message from
@@ -24,6 +29,7 @@ no transaction stays open while a socket is idle.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, WebSocket
@@ -57,16 +63,23 @@ def _origin_allowed(websocket: WebSocket, settings: Settings) -> bool:
     return len(origins) == 1 and origins[0].strip().rstrip("/") in settings.allowed_origins
 
 
-def _authorize(app: FastAPI, token: str | None, team_id: str) -> tuple[int | None, Principal | None]:
-    """(close code, None) for a refused handshake, (None, principal) otherwise. Session, then team."""
+@dataclass(frozen=True)
+class Authorized:
+    principal: Principal
+    team_id: str  # the canonical id of the team row (find_accessible_team), not the raw path segment
+
+
+def _authorize(app: FastAPI, token: str | None, team_id: str) -> tuple[int | None, Authorized | None]:
+    """(close code, None) for a refused handshake, (None, authorized) otherwise. Session, then team."""
     factory: SessionFactory = app.state.session_factory
     with factory() as db:
         principal = resolve_session(db, token)
         if principal is None:
             return CLOSE_UNAUTHENTICATED, None
-        if find_accessible_team(db, principal, team_id) is None:
+        team = find_accessible_team(db, principal, team_id)
+        if team is None:
             return CLOSE_NOT_FOUND, None
-        return None, principal
+        return None, Authorized(principal=principal, team_id=team[0])
 
 
 def _attach(app: FastAPI, conn: Connection) -> None:
@@ -106,13 +119,17 @@ async def team_socket(websocket: WebSocket, team_id: str) -> None:
     if not _origin_allowed(websocket, settings):
         await websocket.close(CLOSE_FORBIDDEN_ORIGIN)
         return
-    code, principal = await run_in_threadpool(_authorize, app, websocket.cookies.get(SESSION_COOKIE), team_id)
-    if code is not None or principal is None:
+    broadcaster: WebSocketBroadcaster = app.state.broadcaster
+    # Read on the loop BEFORE the session is read: a reset that lands during the handshake makes the
+    # registration refuse this socket (app/broadcast.py, "Registration races").
+    generation = broadcaster.generation
+    code, auth = await run_in_threadpool(_authorize, app, websocket.cookies.get(SESSION_COOKIE), team_id)
+    if code is not None or auth is None:
         await websocket.close(code or CLOSE_UNAUTHENTICATED)
         return
 
-    broadcaster: WebSocketBroadcaster = app.state.broadcaster
-    conn = Connection(websocket, team_id, principal.session_id)
+    # The registry is keyed by the team row's own id, never by the raw path segment.
+    conn = Connection(websocket, auth.team_id, auth.principal.session_id, generation)
     try:
         await run_in_threadpool(_attach, app, conn)
         while True:

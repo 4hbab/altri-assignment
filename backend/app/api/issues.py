@@ -8,7 +8,10 @@ exactly one matches (the others wait for its row lock, re-check the condition an
 answers 200 and keeps its note, the rest 409 (contracts.md section 1, "Concurrency").
 
 INT-1: an Issue solved, or a To-Do created, while the team has an active meeting stores that meeting's id
-(`solved_in_meeting_id` / `created_in_meeting_id`) in the same transaction (see app/api/writes.py).
+(`solved_in_meeting_id` / `created_in_meeting_id`) in the same transaction (see app/api/writes.py). The
+meeting row is locked FOR SHARE first and the clock is read after that, so `end` (which locks it FOR UPDATE
+and then reads the clock) either sees the write linked and committed or the write sees the meeting ended
+and links nothing; a meeting the app ran counts only its linked records (INT-1, app/summaries.py).
 """
 
 from __future__ import annotations
@@ -145,8 +148,8 @@ def solve_issue(request: Request, ctx: TeamCtx, db: DB, raw: RawBody, issue_id: 
     issue = get_in_team(db, Issue, ctx.team_id, issue_id)
     require_writer(ctx)
     body = parse_body(SolveIn, raw)
-    now = record_now(db)
-    meeting = active_meeting_id(db, ctx.team_id)
+    meeting = active_meeting_id(db, ctx.team_id)  # FOR SHARE: the meeting cannot end until we commit
+    now = record_now(db)  # read after the lock, so a linked solve is never stamped before `end` waited
     solved = db.execute(
         update(Issue)
         .where(Issue.team_id == ctx.team_id, Issue.id == issue.id, Issue.solved_at.is_(None))
@@ -177,8 +180,8 @@ def add_todo(request: Request, ctx: TeamCtx, db: DB, raw: RawBody, issue_id: str
     body = parse_body(TodoCreate, raw)
     if not is_allowed_owner(db, ctx.team_id, body.owner_id):
         raise validation_error("owner_id", "The owner must be an Admin or a Team Member of this team")
+    meeting = active_meeting_id(db, ctx.team_id)  # FOR SHARE, then the clock (see solve_issue)
     now = record_now(db)
-    meeting = active_meeting_id(db, ctx.team_id)
     todo_id = new_id("t")
     db.execute(
         insert(Todo).values(

@@ -12,7 +12,8 @@ Every invariant is held by the database, never by check-then-write:
 - one attendee row and one rating per (meeting, user): primary keys plus `ON CONFLICT` (API-16c/d);
 - join and rating hold the meeting row FOR SHARE and end takes it FOR UPDATE, so a join or rating cannot
   slip in after the end, and `ended_at` is read from the clock only once the lock is held: every record
-  linked to the meeting (writes.active_meeting_id) is then inside [started_at, ended_at] (INT-1).
+  linked to the meeting (writes.active_meeting_id) is then inside [started_at, ended_at]. A meeting started
+  here has `links_recorded = true`, so "during the meeting" is exactly its linked records (INT-1).
 
 Every change commits, then broadcasts the new state as a `meeting` message (writes.publish_meeting).
 """
@@ -106,6 +107,7 @@ def start_meeting(request: Request, ctx: TeamCtx, db: DB) -> MeetingStateOut:
                 ended_at=None,
                 section=meeting_views.SECTIONS[0],
                 section_started_at=now,
+                links_recorded=True,  # INT-1: records solved / created in it store its id
             )
             .on_conflict_do_nothing(index_elements=[Meeting.team_id], index_where=Meeting.ended_at.is_(None))
             .returning(Meeting.id)
@@ -156,6 +158,7 @@ def advance_meeting(request: Request, ctx: TeamCtx, db: DB, raw: RawBody, meetin
     """MT-4: only the facilitator, at any time (an overrun never advances by itself, MT-5). `from_section`
     must be the current section, else 409 (stale or replayed); there is nothing after Conclude (409)."""
     meeting = get_in_team(db, Meeting, ctx.team_id, meeting_id)
+    require_writer(ctx)  # defence in depth: start already refuses Observers, so none can be facilitator
     if meeting.facilitator_id != ctx.user.id:
         raise forbidden("Only the facilitator can move the meeting to the next section")
     body = parse_body(AdvanceIn, raw)
@@ -232,6 +235,7 @@ def end_meeting(request: Request, ctx: TeamCtx, db: DB, meeting_id: str) -> Summ
     # Lock first, then read the clock: writes linked to this meeting hold it FOR SHARE until they commit,
     # so ended_at is never earlier than any of them (INT-1).
     meeting = get_in_team(db, Meeting, ctx.team_id, meeting_id, for_update=True)
+    require_writer(ctx)  # defence in depth, as in advance
     if meeting.facilitator_id != ctx.user.id:
         raise forbidden("Only the facilitator can end the meeting")
     if meeting.ended_at is not None:

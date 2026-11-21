@@ -38,6 +38,8 @@ REPORT_DATES = [
     "2026-11-02T05:30:00Z",  # the instant t11 was done (DST night, mt2 not held yet)
     "2026-11-04T15:50:00Z",  # mid-mt2 (INT-2)
     "2027-01-04T15:00:00Z",  # next quarter (INT-12)
+    "2027-01-20T15:00:00Z",  # mt1's reviewed week (Oct 19) is outside the 13-week window
+    "2027-02-01T15:00:00Z",  # mt1's and mt2's reviewed weeks are both outside the window
 ]
 
 TEAM_KEYS = {"measurable_status", "todo_completion", "overdue_todos", "rocks", "issue_order", "meetings"}

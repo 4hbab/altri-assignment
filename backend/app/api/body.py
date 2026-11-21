@@ -30,19 +30,29 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Request
 from pydantic import BaseModel, ValidationError
 
 from ..errors import ApiError, validation_details
-from .schemas import NonFinite
+from .schemas import NonFinite, OutOfRange
 
 MAX_BODY_BYTES = 64 * 1024  # every request body in this API is a few hundred bytes
 
 
 _BODY_MODELS: dict[str, type[BaseModel]] = {}
+
+
+def _decimal(text: str) -> Decimal | OutOfRange:
+    """A JSON number with a fraction or exponent, as the exact Decimal written. An exponent beyond what
+    the decimal module can represent (`1E+9999999999999999999999`) becomes the OutOfRange marker, which
+    every field refuses with a 422 on that field (never a 500)."""
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        return OutOfRange(text)
 
 
 @dataclass(frozen=True)
@@ -85,7 +95,7 @@ def parse_body[M: BaseModel](model: type[M], raw: RawJson) -> M:
             [{"field": "body", "message": "A JSON body is required"}],
         )
     try:
-        data = json.loads(raw.data, parse_float=Decimal, parse_constant=NonFinite)
+        data = json.loads(raw.data, parse_float=_decimal, parse_constant=NonFinite)
     except (ValueError, RecursionError):  # not JSON (UnicodeDecodeError is a ValueError too)
         raise ApiError(
             422,

@@ -152,6 +152,8 @@ def seed_rows(seed: dict[str, Any]) -> Rows:
                 "ended_at": ended,
                 "section": "conclude" if ended is not None else "scorecard",
                 "section_started_at": conclude_at if ended is not None else started,
+                # INT-1: seed rows carry no meeting links, so seeded meetings use the timestamp window.
+                "links_recorded": False,
             }
         )
         for uid in mt["attendee_ids"]:

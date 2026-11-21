@@ -11,9 +11,10 @@ Every value is computed from the rows in the configured database by the pure rul
 - `overdue_todos`: not done and due before today (RULE-3);
 - `rocks`: the current quarter's Rocks only (INT-12), status and progress (RULE-4, RULE-5, INT-5);
 - `issue_order`: unsolved Issues in Issue order (RULE-6, INT-7);
-- `meetings`: meetings ended by now. `scorecard_week` is the week before the meeting's week (INT-3); Issues
-  solved and To-Dos created "during the meeting" are those of the team timestamped within
-  [started_at, ended_at], or linked by the stored meeting id columns (INT-1); rating per RULE-7.
+- `meetings`: meetings ended by now. `scorecard_week` is the week before the meeting's week (INT-3), with
+  its statuses judged from that week's scores even once it has left the 13-week window; Issues solved and
+  To-Dos created "during the meeting" per INT-1 (app.summaries: the stored meeting links for meetings the
+  app ran, the [started_at, ended_at] window for the seeded ones); rating per RULE-7.
 
 The report reads `now` as given (the CLI passes APP_NOW exactly), never the live clock (INT-4).
 """
@@ -46,7 +47,7 @@ from .queries import (
     load_team_ids,
     load_todos,
 )
-from .summaries import completion_json, meeting_summary
+from .summaries import completion_json, meeting_summary, reviewed_week
 
 JSONDict = dict[str, Any]
 
@@ -79,11 +80,15 @@ def compute_report(conn: Connection, now: datetime) -> JSONDict:
 
     team_ids = load_team_ids(conn)
     measurables = _by_team(load_measurables(conn, team_ids))
-    scores = load_scores(conn, team_ids, weeks)
+    ended_meetings = load_ended_meetings(conn, team_ids, now)
+    meetings = _by_team(ended_meetings)
+    # The window's weeks, plus every meeting's reviewed week: a meeting held long ago reviews a week that
+    # has left the 13-week window, and its summary still needs that week's scores (INT-3).
+    score_weeks = set(weeks) | {reviewed_week(mt.started_at) for mt in ended_meetings}
+    scores = load_scores(conn, team_ids, score_weeks)
     todos = _by_team(load_todos(conn, team_ids, now))
     issues = _by_team(load_issues(conn, team_ids, now))
     rocks = _by_team(load_rocks(conn, team_ids, quarter_of(local_today)))
-    meetings = _by_team(load_ended_meetings(conn, team_ids, now))
 
     teams: JSONDict = {}
     for tid in team_ids:

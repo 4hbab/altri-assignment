@@ -133,6 +133,7 @@ class MeetingRow:
     ended_at: datetime
     attendee_ids: tuple[str, ...]
     ratings: tuple[int, ...]
+    links_recorded: bool  # INT-1: count stored links (true) or the timestamp window (false)
 
 
 # ------------------------------------------------------------------------------------------ loaders
@@ -264,7 +265,7 @@ def load_ended_meetings(conn: Connection, team_ids: Collection[str], now: dateti
     """
     require_aware(now, "now")
     meetings = conn.execute(
-        select(Meeting.id, Meeting.team_id, Meeting.started_at, Meeting.ended_at)
+        select(Meeting.id, Meeting.team_id, Meeting.started_at, Meeting.ended_at, Meeting.links_recorded)
         .where(
             Meeting.team_id.in_(sorted(team_ids)),
             Meeting.ended_at.is_not(None),
@@ -296,6 +297,7 @@ def load_ended_meetings(conn: Connection, team_ids: Collection[str], now: dateti
             ended_at=utc(m.ended_at),
             attendee_ids=tuple(sorted(attendees[m.id])),
             ratings=tuple(ratings[m.id]),
+            links_recorded=bool(m.links_recorded),
         )
         for m in meetings
     ]
@@ -554,6 +556,7 @@ class MeetingDetail:
     ended_at: datetime | None
     section: str
     section_started_at: datetime
+    links_recorded: bool  # INT-1, see MeetingRow
     attendees: tuple[tuple[str, str, str], ...]  # (id, name, role), sorted by id
     ratings: tuple[tuple[str, int], ...]  # (user_id, rating), sorted by user_id
 
@@ -568,6 +571,7 @@ class MeetingDetail:
             ended_at=self.ended_at,
             attendee_ids=tuple(a[0] for a in self.attendees),
             ratings=tuple(r[1] for r in self.ratings),
+            links_recorded=self.links_recorded,
         )
 
 
@@ -589,6 +593,7 @@ def load_meeting_detail(conn: Connection, team_id: str, meeting_id: str) -> Meet
             Meeting.ended_at,
             Meeting.section,
             Meeting.section_started_at,
+            Meeting.links_recorded,
             User.id.label("facilitator_id"),
             User.name.label("facilitator_name"),
         )
@@ -617,6 +622,7 @@ def load_meeting_detail(conn: Connection, team_id: str, meeting_id: str) -> Meet
         ended_at=None if m.ended_at is None else utc(m.ended_at),
         section=m.section,
         section_started_at=utc(m.section_started_at),
+        links_recorded=bool(m.links_recorded),
         # Sorted in Python, as plain strings: the database collation (e.g. en_US) may order differently.
         attendees=tuple(sorted((a.id, a.name, a.role) for a in attendees)),
         ratings=tuple(sorted((r.user_id, int(r.rating)) for r in ratings)),

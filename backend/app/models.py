@@ -191,6 +191,10 @@ class Meeting(Base):
     ended_at: Mapped[datetime | None] = mapped_column(TZ)
     section: Mapped[str] = mapped_column(Text)
     section_started_at: Mapped[datetime] = mapped_column(TZ)
+    # INT-1: true for a meeting the app started, which stores its id on every Issue solved and To-Do
+    # created in it; "during the meeting" then means exactly those records. False (the default) for rows
+    # without recorded links (the seeded meetings), which use the [started_at, ended_at] window instead.
+    links_recorded: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
 
 
 class Issue(Base):
