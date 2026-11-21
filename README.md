@@ -42,6 +42,7 @@ Prints the starter-README JSON for `APP_NOW` from a freshly seeded database (`--
 - One API worker: the WebSocket broadcaster is in-process (multi-worker needs Postgres `LISTEN/NOTIFY`).
 - Past summaries are computed on read, so editing an old score changes an old summary (a snapshot design is in the decision record).
 - No pagination or rate limits; plain HTTP on localhost (no `Secure` cookie); dev credentials in compose (the DB isn't published).
+- Security audit (full Cloudflare `security-audit` run, sandboxed local checks): **no confirmed findings**. Coverage was partial: 13 units covered, 6 deferred for budget: aggregate WebSocket connection caps, worker/DB-pool starvation, time-logic edge cases, cross-tab stale identity, cross-port read side channels, edge request framing. Open hardening items: no session expiry or socket cap across sessions; a reset run from the CLI doesn't close already-open sockets; "only attendees rate" isn't also a DB constraint.
 - Out of scope per the brief: sign-up, email, CRUD of teams/users/Measurables/Rocks, meeting history.
 
 ## AI tools used

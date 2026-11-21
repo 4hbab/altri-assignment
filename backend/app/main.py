@@ -23,7 +23,7 @@ from .api import register_routers
 from .broadcast import WebSocketBroadcaster
 from .config import Settings
 from .db import get_db, make_engine, make_session_factory
-from .errors import WriteGuardMiddleware, install_error_handlers
+from .errors import NoStoreApiMiddleware, WriteGuardMiddleware, install_error_handlers
 
 API_VERSION = "0.1.0"
 
@@ -69,6 +69,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/openapi.json",
         docs_url="/docs",
         redoc_url=None,
+        # No 307 to the trailing-slash variant: Starlette builds that absolute URL from the client's Host
+        # header (security audit run-1 hardening). Unknown paths get the 404 envelope instead.
+        redirect_slashes=False,
         lifespan=lifespan,
     )
     app.state.settings = settings
@@ -78,6 +81,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     install_error_handlers(app)
     app.add_middleware(WriteGuardMiddleware, allowed_origins=settings.allowed_origins)
+    app.add_middleware(NoStoreApiMiddleware)
 
     # The public probes and the test-only routes are registered on the app itself: FastAPI's include_router
     # adds a lazy wrapper whose routes are not listed in app.routes, and API-24 inspects app.routes for

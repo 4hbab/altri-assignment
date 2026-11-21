@@ -11,11 +11,11 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Request, Response
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictInt
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictInt, field_validator
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
@@ -41,14 +41,37 @@ RETRYABLE_SQLSTATES = frozenset({"40P01", "55P03", "40001"})  # deadlock, lock_n
 DB = Annotated[Session, Depends(get_db)]
 
 
+# The test clock accepts only sane instants: an anchor near datetime.min/max would make clock.now() and
+# the company-time week math overflow, so every clock-reading route would answer 500 until the next reset
+# (security audit run-1 hardening).
+EARLIEST_TEST_NOW = datetime(2000, 1, 1, tzinfo=UTC)
+LATEST_TEST_NOW = datetime(2100, 1, 1, tzinfo=UTC)
+
+
+def _bounded_now(value: datetime | None) -> datetime | None:
+    if value is not None and not EARLIEST_TEST_NOW <= value <= LATEST_TEST_NOW:
+        raise ValueError("now must be between 2000-01-01T00:00:00Z and 2100-01-01T00:00:00Z")
+    return value
+
+
 class ResetBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     now: AwareDatetime | None = None
+
+    @field_validator("now")
+    @classmethod
+    def _now_in_range(cls, value: datetime | None) -> datetime | None:
+        return _bounded_now(value)
 
 
 class ClockBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     now: AwareDatetime
+
+    @field_validator("now")
+    @classmethod
+    def _now_in_range(cls, value: datetime | None) -> datetime | None:
+        return _bounded_now(value)
 
 
 class AdvanceBody(BaseModel):
