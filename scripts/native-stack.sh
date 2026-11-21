@@ -3,11 +3,12 @@
 #
 #   Postgres 16  localhost:5433   db l10_test, user/password l10        (data: /var/lib/postgresql/l10-native)
 #   API          127.0.0.1:8001   uvicorn, APP_ENV=test, single worker
-#   Web          127.0.0.1:3002   Next.js production server (only if frontend/ has been built)
+#   Web          127.0.0.1:3002   Next.js standalone server from a snapshot of the NEXT_PUBLIC_APP_ENV=test build
 #   Proxy        localhost:3001   nginx (root nginx.conf, rewritten for localhost): / -> web, /api (+WS) -> API
 #
 # Usage: scripts/native-stack.sh up | down | restart-api | restart-proxy | status | web | db
-#   up           start Postgres, migrate, seed (--anchor-clock), start the API; then web + proxy if built
+#   up           start Postgres, migrate, seed (--anchor-clock), start the API; rebuild the web snapshot if the
+#                frontend changed since it was taken; then web + proxy
 #   down         stop proxy, web, API and Postgres (data is kept; `up` re-anchors the clock like compose)
 #   restart-api  restart only uvicorn; the DB clock row survives (API-21b)
 #   restart-proxy  regenerate the nginx config from the root nginx.conf and restart nginx
@@ -184,42 +185,47 @@ api_up() {
 }
 
 # ------------------------------------------------------------------------------------------ Web + proxy
-web_built() { [ -f "$FRONTEND/.next/BUILD_ID" ]; }
+# The web server runs from a snapshot of the test build in $WEB_DIR, never from frontend/.next directly:
+# scripts/verify.sh's frontend stage rebuilds frontend/.next (production env) while the stack is up, which
+# would otherwise pull the static chunks out from under the running server and break the E2E stage.
+WEB_DIR="$STATE/web"
+web_built() { [ -f "$WEB_DIR/server.js" ]; }
+
+# True when the frontend sources changed after the snapshot was taken (so `up` rebuilds it).
+web_stale() {
+  web_built || return 0
+  [ -n "$(find "$FRONTEND/src" "$FRONTEND/public" "$FRONTEND"/package.json "$FRONTEND"/package-lock.json \
+            "$FRONTEND"/next.config.ts -newer "$WEB_DIR/server.js" -print -quit 2>/dev/null)" ]
+}
 
 web_build() {
   log "building frontend with NEXT_PUBLIC_APP_ENV=test"
   (cd "$FRONTEND" && { [ -d node_modules ] || npm ci; } && NEXT_PUBLIC_APP_ENV=test npm run build)
+  # Snapshot the standalone server with the static assets next to it (the Dockerfile copies them the same way).
+  rm -rf "$WEB_DIR"
+  cp -r "$FRONTEND/.next/standalone" "$WEB_DIR"
+  rm -rf "$WEB_DIR/.next/static" "$WEB_DIR/public"
+  cp -r "$FRONTEND/.next/static" "$WEB_DIR/.next/static"
+  if [ -d "$FRONTEND/public" ]; then cp -r "$FRONTEND/public" "$WEB_DIR/public"; fi
+  touch "$WEB_DIR/server.js"
 }
 
 web_up() {
   if alive "$WEB_PID"; then log "web already running (pid $(cat "$WEB_PID"))"; proxy_up; return; fi
   clear_stale "$WEB_PID" web
   if ! web_built; then
-    log "frontend not built (frontend/.next/BUILD_ID missing): skipping web + proxy." \
+    log "no web snapshot ($WEB_DIR/server.js missing): skipping web + proxy." \
         "Run 'scripts/native-stack.sh web' to build and start them."
     return 0
   fi
   require_free_port "$WEB_PORT" web
-  log "starting web on 127.0.0.1:$WEB_PORT"
-  if [ -f "$FRONTEND/.next/standalone/server.js" ]; then
-    # The standalone server needs the static assets next to it (the Dockerfile copies them the same way).
-    rm -rf "$FRONTEND/.next/standalone/.next/static" "$FRONTEND/.next/standalone/public"
-    cp -r "$FRONTEND/.next/static" "$FRONTEND/.next/standalone/.next/static"
-    [ -d "$FRONTEND/public" ] && cp -r "$FRONTEND/public" "$FRONTEND/.next/standalone/public"
-    (
-      cd "$FRONTEND/.next/standalone"
-      PORT=$WEB_PORT HOSTNAME=127.0.0.1 NODE_ENV=production \
-        setsid nohup node server.js >>"$STATE/web.log" 2>&1 </dev/null &
-      echo $! >"$WEB_PID"
-    )
-  else
-    (
-      cd "$FRONTEND"
-      NODE_ENV=production setsid nohup ./node_modules/.bin/next start \
-        -H 127.0.0.1 -p "$WEB_PORT" >>"$STATE/web.log" 2>&1 </dev/null &
-      echo $! >"$WEB_PID"
-    )
-  fi
+  log "starting web on 127.0.0.1:$WEB_PORT (snapshot $WEB_DIR)"
+  (
+    cd "$WEB_DIR"
+    PORT=$WEB_PORT HOSTNAME=127.0.0.1 NODE_ENV=production \
+      setsid nohup node server.js >>"$STATE/web.log" 2>&1 </dev/null &
+    echo $! >"$WEB_PID"
+  )
   wait_http "http://127.0.0.1:$WEB_PORT/" 60 web || { tail -n 40 "$STATE/web.log"; return 1; }
   proxy_up
 }
@@ -286,6 +292,12 @@ case "${1:-}" in
     db_up
     migrate_and_seed
     api_up
+    # Serve the current frontend: rebuild the test snapshot when the sources changed since it was taken
+    # (set NATIVE_SKIP_WEB_BUILD=1 to keep whatever snapshot exists).
+    if [ "${NATIVE_SKIP_WEB_BUILD:-0}" != 1 ] && [ -d "$FRONTEND/node_modules" ] && web_stale; then
+      stop_pidfile "$WEB_PID" web
+      web_build
+    fi
     web_up
     log "up: API http://127.0.0.1:$API_PORT  DB $DATABASE_URL"
     ;;
