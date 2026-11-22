@@ -56,7 +56,7 @@ You are picking up a take-home assessment that is fully specified and fully test
 | docker-compose.yml, docker-compose.test.yml, Dockerfiles, nginx | ✅ written (not run here: no Docker daemon); `scripts/native-stack.sh` runs the same stack natively |
 | rules_report.json, decision record, README, E2E-99 trace | ✅ committed |
 
-**Running `scripts/verify.sh --strict` today** (native stack exports, see `scripts/native-stack.sh`): every stage PASS — oracle 11/11; backend ruff + mypy + 1121 pytest; frontend lint + typecheck + Vitest 106 + build; report at 12 dates + committed `rules_report.json`; e2e 38/38. Full security audit run-1: 0 confirmed findings (report in the git-ignored `.security-audit/run-1/`).
+**Running `scripts/verify.sh --strict` today** (native stack exports, see `scripts/native-stack.sh`): every stage PASS — oracle 11/11; backend ruff + mypy + 1114 pytest; frontend lint + typecheck + Vitest 108 + build; report at 12 dates + committed `rules_report.json`; e2e 38/38. Full security audit run-1: 0 confirmed findings (report in the git-ignored `.security-audit/run-1/`). After the ai-slop-cleaner pass (`.claude/skills/ai-slop-cleaner/`, commits d16b094..085825b), `--strict` is green again. One deferred item: the "no meeting in progress" screen still hard-codes the agenda minutes, because `/meetings/active` returns no agenda when no meeting is active.
 
 ## 3. Decisions already made (do not reopen without the user)
 
