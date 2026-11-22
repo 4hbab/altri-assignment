@@ -35,7 +35,7 @@ import json
 import logging
 import threading
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager
 from datetime import datetime
 from typing import Any, Protocol
 
@@ -79,26 +79,6 @@ class Broadcaster(Protocol):
 
     def close_session(self, session_id: str) -> None:
         """A session was revoked (sign-out): close its sockets (4401)."""
-
-
-class NullBroadcaster:
-    def ordered(self, team_id: str) -> AbstractContextManager[object]:
-        return nullcontext()
-
-    def invalidate(self, team_id: str, resources: Iterable[str]) -> None:
-        return None
-
-    def meeting(self, team_id: str, state: dict[str, Any]) -> None:
-        return None
-
-    def time_sync(self, server_now: datetime) -> None:
-        return None
-
-    def reset(self) -> None:
-        return None
-
-    def close_session(self, session_id: str) -> None:
-        return None
 
 
 def encode(message: dict[str, Any]) -> str:

@@ -33,10 +33,11 @@ from sqlalchemy.orm import Session
 from . import clock
 from .config import Settings
 from .db import make_engine, make_session_factory
+from .domain.agenda import AGENDA, SECTIONS
 from .models import TABLE_LOAD_ORDER, Base, Company
 
-# Agenda minutes (MT-2): a seeded (ended) meeting is put in Conclude, which starts after Scorecard + IDS.
-_CONCLUDE_OFFSET = timedelta(minutes=5 + 60)
+# A seeded (ended) meeting is put in Conclude, which starts after the sections before it (MT-1 agenda).
+_CONCLUDE_OFFSET = timedelta(minutes=sum(minutes for _, _, minutes in AGENDA[: SECTIONS.index("conclude")]))
 
 Rows = dict[str, list[dict[str, Any]]]  # table name -> rows
 

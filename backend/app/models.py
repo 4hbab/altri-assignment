@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
+from typing import get_args
 
 from sqlalchemy import (
     Boolean,
@@ -31,6 +32,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from .domain.agenda import Section
+from .domain.rules import GoalType, RockStatus
+
 NAMING_CONVENTION = {
     "ix": "ix_%(table_name)s_%(column_0_N_name)s",
     "uq": "uq_%(table_name)s_%(column_0_N_name)s",
@@ -40,9 +44,9 @@ NAMING_CONVENTION = {
 }
 
 ROLES = ("admin", "team_member", "observer")
-GOAL_TYPES = ("at_least", "at_most", "between", "exactly")
-ROCK_STATUSES = ("on_track", "off_track", "complete")
-SECTIONS = ("scorecard", "ids", "conclude")
+GOAL_TYPES: tuple[str, ...] = get_args(GoalType)
+ROCK_STATUSES: tuple[str, ...] = get_args(RockStatus)
+SECTIONS: tuple[str, ...] = get_args(Section)
 
 TZ = DateTime(timezone=True)
 SCORE = Numeric(16, 4)

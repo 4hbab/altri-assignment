@@ -28,13 +28,14 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from .. import clock
+from ..domain.agenda import NEXT_SECTION, SECTIONS, Section
 from ..errors import conflict, forbidden, not_found
 from ..models import Meeting, MeetingAttendee, MeetingRating
 from ..queries import load_active_meeting_id, load_meeting_detail
 from . import meeting_views
 from .body import RawBody, json_body, parse_body
 from .deps import DB, TeamCtx, get_in_team, require_writer
-from .schemas import ActiveMeetingOut, MeetingStateOut, Section, StrictBody, SummaryOut, error_responses
+from .schemas import ActiveMeetingOut, MeetingStateOut, StrictBody, SummaryOut, error_responses
 from .writes import new_id, publish_meeting, record_now
 
 router = APIRouter(prefix="/api/teams/{team_id}", tags=["meetings"])
@@ -105,7 +106,7 @@ def start_meeting(request: Request, ctx: TeamCtx, db: DB) -> MeetingStateOut:
                 facilitator_id=ctx.user.id,
                 started_at=now,
                 ended_at=None,
-                section=meeting_views.SECTIONS[0],
+                section=SECTIONS[0],
                 section_started_at=now,
                 links_recorded=True,  # INT-1: records solved / created in it store its id
             )
@@ -162,7 +163,7 @@ def advance_meeting(request: Request, ctx: TeamCtx, db: DB, raw: RawBody, meetin
     if meeting.facilitator_id != ctx.user.id:
         raise forbidden("Only the facilitator can move the meeting to the next section")
     body = parse_body(AdvanceIn, raw)
-    next_section = meeting_views.NEXT_SECTION.get(body.from_section)
+    next_section = NEXT_SECTION.get(body.from_section)
     if next_section is None:
         raise conflict("Conclude is the last section; end the meeting instead")
     now = record_now(db)

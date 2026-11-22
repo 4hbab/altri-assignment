@@ -21,17 +21,16 @@ from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
 
 from ..clock import format_ts, format_ts_ms
+from ..domain.agenda import AGENDA, SECTION_LIMIT_SECONDS
 from ..domain.rules import meeting_rating
 from ..queries import (
     MeetingDetail,
     load_active_meeting_id,
     load_issue_details,
-    load_issues,
     load_measurable_details,
     load_meeting_detail,
     load_scores,
     load_todo_details,
-    load_todos,
 )
 from ..summaries import created_during, meeting_summary, rating_json, reviewed_week, solved_during
 from . import views
@@ -40,23 +39,12 @@ from .schemas import (
     AttendeeOut,
     MeetingStateOut,
     RatingOut,
-    Section,
     SummaryIssueOut,
     SummaryMeasurableOut,
     SummaryOut,
     SummaryTodoOut,
     UserRef,
 )
-
-# MT-1: the agenda. Section order is the list order; NEXT_SECTION is what `advance` moves to.
-AGENDA: tuple[tuple[Section, str, int], ...] = (
-    ("scorecard", "Scorecard", 5),
-    ("ids", "IDS", 60),
-    ("conclude", "Conclude", 10),
-)
-SECTIONS: tuple[Section, ...] = tuple(s for s, _, _ in AGENDA)
-SECTION_LIMIT_SECONDS: dict[str, int] = {s: minutes * 60 for s, _, minutes in AGENDA}
-NEXT_SECTION: dict[str, Section] = {a: b for a, b in zip(SECTIONS, SECTIONS[1:], strict=False)}
 
 _SECOND = timedelta(seconds=1)
 
@@ -69,8 +57,10 @@ def section_elapsed_seconds(d: MeetingDetail, now: datetime) -> int:
 
 def state_from_detail(db: Session, d: MeetingDetail, now: datetime) -> MeetingStateOut:
     conn = db.connection()
-    solved_ids = solved_during(load_issues(conn, [d.team_id], now), d)
-    created_ids = created_during(load_todos(conn, [d.team_id], now), d)
+    issues = load_issue_details(conn, d.team_id, now)
+    todos = load_todo_details(conn, d.team_id, now)
+    solved_ids = set(solved_during((i.row for i in issues), d))
+    created_ids = set(created_during((t.row for t in todos), d))
     elapsed = section_elapsed_seconds(d, now)
     limit = SECTION_LIMIT_SECONDS[d.section]
     return MeetingStateOut(
@@ -91,8 +81,8 @@ def state_from_detail(db: Session, d: MeetingDetail, now: datetime) -> MeetingSt
         ratings=[RatingOut(user_id=u, rating=v) for u, v in d.ratings],
         average_rating=rating_json(meeting_rating(v for _, v in d.ratings)),
         scorecard_week=reviewed_week(d.started_at).isoformat(),
-        issues_solved=views.issues_by_id(db, d.team_id, solved_ids, now) if solved_ids else [],
-        todos_created=views.todos_by_id(db, d.team_id, created_ids, now) if created_ids else [],
+        issues_solved=[views.issue_out(i) for i in issues if i.row.id in solved_ids],  # sorted by id
+        todos_created=views.todo_list((t for t in todos if t.row.id in created_ids), now),
     )
 
 

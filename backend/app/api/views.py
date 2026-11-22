@@ -12,7 +12,7 @@ caller. The Issue and To-Do builders are also what the meeting state (step 6) em
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -51,14 +51,8 @@ from .schemas import (
 # ------------------------------------------------------------------------------------------ numbers
 
 
-def number(value: Decimal | None) -> Decimal | None:
-    """A stored numeric (numeric(16,4), at most 4 decimals, |v| < 10^12), kept exact. The Scorecard routes
-    write it as an exact JSON number (app/api/exact_json.py): 3.0000 -> 3.0, 4.5000 -> 4.5."""
-    return value
-
-
 def goal_out(goal: Goal) -> GoalOut:
-    return GoalOut(type=goal.type, value=number(goal.value), min=number(goal.min), max=number(goal.max))
+    return GoalOut(type=goal.type, value=goal.value, min=goal.min, max=goal.max)
 
 
 # ------------------------------------------------------------------------------------------ scorecard
@@ -69,7 +63,7 @@ def cell_out(measurable_id: str, goal: Goal, week: date, value: Decimal | None, 
     return CellOut(
         measurable_id=measurable_id,
         week_start=week.isoformat(),
-        value=number(value),
+        value=value,
         status=measurable_status(goal, value, week, current_week(now)),
     )
 
@@ -143,7 +137,7 @@ def _solved_at(d: IssueDetail) -> datetime:
 
 
 def issues_by_id(db: Session, team_id: str, ids: Collection[str], now: datetime) -> list[IssueOut]:
-    """Exactly these Issues of the team, sorted by id (e.g. a meeting's `issues_solved`)."""
+    """Exactly these Issues of the team, sorted by id."""
     return [issue_out(d) for d in load_issue_details(db.connection(), team_id, now, ids)]
 
 
@@ -191,11 +185,15 @@ def todos(db: Session, team_id: str, now: datetime) -> TodosOut:
     )
 
 
-def todos_by_id(db: Session, team_id: str, ids: Collection[str], now: datetime) -> list[TodoOut]:
-    """Exactly these To-Dos of the team, in the To-Do list order (e.g. a meeting's `todos_created`)."""
-    details = sorted(load_todo_details(db.connection(), team_id, now, ids), key=_todo_sort_key)
+def todo_list(details: Iterable[TodoDetail], now: datetime) -> list[TodoOut]:
+    """These To-Dos in the To-Do list order (e.g. a meeting's `todos_created`)."""
     local_today = today(now)
-    return [todo_out(d, local_today) for d in details]
+    return [todo_out(d, local_today) for d in sorted(details, key=_todo_sort_key)]
+
+
+def todos_by_id(db: Session, team_id: str, ids: Collection[str], now: datetime) -> list[TodoOut]:
+    """Exactly these To-Dos of the team, in the To-Do list order."""
+    return todo_list(load_todo_details(db.connection(), team_id, now, ids), now)
 
 
 def one_todo(db: Session, team_id: str, todo_id: str, now: datetime) -> TodoOut:

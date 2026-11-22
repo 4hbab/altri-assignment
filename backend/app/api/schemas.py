@@ -35,6 +35,9 @@ from pydantic import (
     WithJsonSchema,
 )
 
+from ..domain.agenda import Section
+from ..domain.rules import GoalType, RockStatus, Status
+
 TITLE_MAX = 200
 NOTE_MAX = 2000
 ID_MAX = 100
@@ -147,9 +150,10 @@ def _json_number(value: object) -> Decimal:
 # which would accept "12", " 12 " or "1e3" as strings even in strict mode.
 JsonNumber = Annotated[Decimal, BeforeValidator(_json_number), WithJsonSchema({"type": "number"})]
 
-# A stored numeric in a response (scores, goal values). The Scorecard routes render it as an exact JSON
-# number (app/api/exact_json.py). A plain JSON dump falls back to the nearest float, which is exact for
-# every value with at most 15 significant digits.
+# A stored numeric in a response (scores, goal values: numeric(16,4), at most 4 decimals, |v| < 10^12), kept
+# exact as the stored Decimal. The Scorecard routes render it as an exact JSON number (app/api/exact_json.py):
+# 3.0000 -> 3.0, 4.5000 -> 4.5. A plain JSON dump falls back to the nearest float, which is exact for every
+# value with at most 15 significant digits.
 ExactNumber = Annotated[
     Decimal, PlainSerializer(float, return_type=float, when_used="json"), WithJsonSchema({"type": "number"})
 ]
@@ -223,10 +227,6 @@ class TeamDetailOut(BaseModel):
 # contracts.md section 4, "Scorecard", "Issues", "To-Dos", "Rocks". Dates are `YYYY-MM-DD` (company time);
 # timestamps are strings rendered by app.clock.format_ts (UTC, `Z`, whole seconds). Every computed value
 # (status, overdue, completion, order, progress) comes from app/domain via app/queries.py, never from here.
-
-Status = Literal["on_track", "off_track", "pending"]
-RockStatus = Literal["on_track", "off_track", "complete"]
-GoalType = Literal["at_least", "at_most", "between", "exactly"]
 
 
 class GoalOut(BaseModel):
@@ -329,8 +329,6 @@ class RockOut(BaseModel):
 # ------------------------------------------------------------------------------------------ meetings
 # contracts.md section 4, "Meetings". Built by app/api/meeting_views.py from the same loaders and rules the
 # rules report uses (INT-1 issues/to-dos during the meeting, INT-3 reviewed week, RULE-7 rating).
-
-Section = Literal["scorecard", "ids", "conclude"]
 
 
 class AgendaItemOut(BaseModel):
