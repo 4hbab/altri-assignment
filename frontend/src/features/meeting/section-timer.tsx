@@ -38,7 +38,7 @@ export function SectionTimer({ meeting }: { meeting: MeetingState }) {
           meeting.section_limit_seconds,
         );
   const label =
-    elapsedMs === null ? "Syncing the timer" : overTime ? `Over time by ${text.slice(1)}` : `Elapsed ${text} of ${limit}`;
+    offsetMs === null ? "Syncing the timer" : overTime ? `Over time by ${text.slice(1)}` : `Elapsed ${text} of ${limit}`;
 
   return (
     <div
