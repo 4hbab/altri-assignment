@@ -2,9 +2,10 @@
  * Runtime check of WebSocket frames (contracts.md section 4, "Server → client"). Anything that
  * is not a known message shape is ignored rather than trusted.
  */
+import { INVALIDATABLE } from "@/lib/api/query-keys";
 import type { InvalidatableResource, ServerMessage } from "@/lib/api/types";
 
-const RESOURCES = new Set<InvalidatableResource>(["scorecard", "issues", "todos", "rocks"]);
+const RESOURCES = new Set<InvalidatableResource>(INVALIDATABLE);
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 const isMeeting = (v: unknown): boolean =>

@@ -29,10 +29,19 @@ function pad2(n: number): string {
   return n < 10 ? `0${n}` : String(n);
 }
 
-/** Whole seconds as "mm:ss"; minutes are not wrapped into hours ("61:05", "100:07"). */
-function minutesSeconds(totalSeconds: number): string {
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds - minutes * 60;
+/** Whole, non-negative seconds; a negative or non-finite value (clock skew) is 0. */
+function wholeSeconds(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+}
+
+/**
+ * Seconds as "mm:ss" (e.g. a section limit, 300 -> "05:00"); minutes are not wrapped into hours
+ * ("61:05", "100:07"). Fractions are floored; a negative or non-finite value shows "00:00".
+ */
+export function formatMinutesSeconds(totalSeconds: number): string {
+  const total = wholeSeconds(totalSeconds);
+  const minutes = Math.floor(total / 60);
+  const seconds = total - minutes * 60;
   return `${pad2(minutes)}:${pad2(seconds)}`;
 }
 
@@ -46,12 +55,12 @@ export function formatSectionTimer(
   elapsedSeconds: number,
   limitSeconds: number,
 ): { text: string; overTime: boolean } {
-  const elapsed = Number.isFinite(elapsedSeconds) ? Math.max(0, Math.floor(elapsedSeconds)) : 0;
-  const limit = Number.isFinite(limitSeconds) ? Math.max(0, Math.floor(limitSeconds)) : 0;
+  const elapsed = wholeSeconds(elapsedSeconds);
+  const limit = wholeSeconds(limitSeconds);
   if (elapsed > limit) {
-    return { text: `+${minutesSeconds(elapsed - limit)}`, overTime: true };
+    return { text: `+${formatMinutesSeconds(elapsed - limit)}`, overTime: true };
   }
-  return { text: minutesSeconds(elapsed), overTime: false };
+  return { text: formatMinutesSeconds(elapsed), overTime: false };
 }
 
 /** Server clock minus client clock, in milliseconds, at the moment a server snapshot arrived. */

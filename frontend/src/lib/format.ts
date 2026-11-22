@@ -7,6 +7,8 @@
  * month name comes from a fixed table, so the label is the same in every time zone and locale.
  */
 
+import { parseIsoInstant } from "./timer";
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 
 const PLAIN_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -71,23 +73,14 @@ const instantDateTimeFormat = new Intl.DateTimeFormat("en-US", {
   minute: "2-digit",
 });
 
-function instantMs(iso: string): number {
-  if (!/(Z|[+-]\d{2}:\d{2})$/.test(iso)) {
-    throw new RangeError(`Expected an ISO-8601 instant with a zone designator, got ${JSON.stringify(iso)}`);
-  }
-  const ms = Date.parse(iso);
-  if (Number.isNaN(ms)) throw new RangeError(`Invalid ISO-8601 instant ${JSON.stringify(iso)}`);
-  return ms;
-}
-
 /** A server instant as its company-time day, "Nov 11" (2026-11-12T05:30Z is still Nov 11 in Chicago). */
 export function instantDateLabel(iso: string): string {
-  return instantDateFormat.format(instantMs(iso));
+  return instantDateFormat.format(parseIsoInstant(iso));
 }
 
 /** A server instant as company-time day and time, "Nov 11, 9:00 AM". */
 export function instantDateTimeLabel(iso: string): string {
-  return instantDateTimeFormat.format(instantMs(iso));
+  return instantDateTimeFormat.format(parseIsoInstant(iso));
 }
 
 /** A number as JSON delivered it, in JavaScript's default formatting (3.0 -> "3", 4.5 -> "4.5"). */

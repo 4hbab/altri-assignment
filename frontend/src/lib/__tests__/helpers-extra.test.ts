@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { goalLabel, instantDateLabel, instantDateTimeLabel, numberLabel, ratingLabel } from "../format";
-import { clockOffsetMs, formatSectionTimer, sectionElapsedMs, sectionElapsedSeconds } from "../timer";
+import { clockOffsetMs, formatMinutesSeconds, formatSectionTimer, sectionElapsedMs, sectionElapsedSeconds } from "../timer";
 
 describe("sectionElapsedMs", () => {
   const start = "2026-11-11T15:00:00Z";
@@ -43,6 +43,22 @@ describe("sectionElapsedMs", () => {
 
   it("rejects an instant without a zone designator", () => {
     expect(() => sectionElapsedMs("2026-11-11T15:00:00", 0, startMs)).toThrow(RangeError);
+  });
+});
+
+describe("formatMinutesSeconds", () => {
+  it("formats a section limit exactly as the timer formats elapsed time at the limit", () => {
+    for (const limit of [300, 600, 3600, 0, 3665, 6007]) {
+      expect(formatMinutesSeconds(limit)).toBe(formatSectionTimer(limit, limit).text);
+    }
+    expect(formatMinutesSeconds(300)).toBe("05:00");
+    expect(formatMinutesSeconds(3600)).toBe("60:00");
+  });
+
+  it("floors fractions and shows 00:00 for negative or non-finite input", () => {
+    expect(formatMinutesSeconds(65.9)).toBe("01:05");
+    expect(formatMinutesSeconds(-5)).toBe("00:00");
+    expect(formatMinutesSeconds(Number.NaN)).toBe("00:00");
   });
 });
 

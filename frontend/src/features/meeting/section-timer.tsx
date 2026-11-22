@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 import { useTeamRealtime } from "@/features/realtime/realtime-provider";
 import type { MeetingState } from "@/lib/api/types";
-import { formatSectionTimer, sectionElapsedMs } from "@/lib/timer";
+import { formatMinutesSeconds, formatSectionTimer, sectionElapsedMs, sectionElapsedSeconds } from "@/lib/timer";
 import { cn } from "@/lib/utils";
 
 /** Re-render interval: at least 4 times a second (contracts.md section 5), so browsers agree within 1 s. */
@@ -29,11 +29,14 @@ export function SectionTimer({ meeting }: { meeting: MeetingState }) {
   // Until the first server_now arrives the server clock is unknown: show a placeholder rather
   // than a value computed from the client's own clock.
   const elapsedMs = offsetMs === null ? null : sectionElapsedMs(meeting.section_started_at, offsetMs, clientNow);
-  const limit = formatSectionTimer(meeting.section_limit_seconds, meeting.section_limit_seconds).text;
+  const limit = formatMinutesSeconds(meeting.section_limit_seconds);
   const { text, overTime } =
-    elapsedMs === null
+    offsetMs === null
       ? { text: "--:--", overTime: false }
-      : formatSectionTimer(Math.floor(elapsedMs / 1000), meeting.section_limit_seconds);
+      : formatSectionTimer(
+          sectionElapsedSeconds(meeting.section_started_at, offsetMs, clientNow),
+          meeting.section_limit_seconds,
+        );
   const label =
     elapsedMs === null ? "Syncing the timer" : overTime ? `Over time by ${text.slice(1)}` : `Elapsed ${text} of ${limit}`;
 
