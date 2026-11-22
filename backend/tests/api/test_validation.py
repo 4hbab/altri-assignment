@@ -1,9 +1,18 @@
-"""Input validation at the API: API-11..14 (AUTH-5, IS-3..IS-6, SC-2, INT-6, INT-9)."""
+"""Input validation at the API: API-11..14 (AUTH-5, IS-3..IS-6, SC-2, INT-6, INT-9, INT-14, PLAT-1).
+
+API-11   invalid input is 422 and writes nothing; scores keep exact decimals, refuse non-finite values,
+         more than 4 places and |v| >= 10^12 (contracts.md section 1); integer fields refuse decimals; titles
+         and notes need a visible character and refuse control characters.
+AUTH-5   a NUL byte in a path id is the same 404 as an unknown id; in a body string it is 422 (never 500).
+API-11b  no mass assignment.  API-11c  JSON-only writes (415).  API-11d  origin rule (403) before 415 / 401.
+PLAT-1   the proxy refuses a body over the API's limit with the JSON error envelope, not an HTML page.
+API-12..14  To-Do owners, Add To-Do from an Issue, score weeks.
+"""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+import os
 from typing import Any
 
 import httpx
@@ -11,15 +20,20 @@ import pytest
 
 from .helpers import (
     ADMIN,
+    FOREIGN_ORIGIN,
     LEAD,
     LEAD_MEETING_PATHS,
+    MISSING_TEAM,
+    OVERSIZED,
     SALES,
+    SCORE_PATH,
     TM_LEAD,
     TM_LEAD_2,
     TM_LEAD_3,
     TM_SALES,
     WEB_ORIGIN,
     WRITE_ENDPOINTS,
+    AsUser,
     advance,
     assert_between,
     assert_error,
@@ -32,8 +46,10 @@ from .helpers import (
     mt_path,
     raw_request,
     reset_stack,
+    score_cell,
     server_now,
     start_meeting,
+    stored_score,
     strip_volatile,
     team_snapshot,
     to_conclude,
@@ -41,8 +57,6 @@ from .helpers import (
 )
 
 pytestmark = pytest.mark.api
-
-AsUser = Callable[[str], httpx.Client]
 
 
 # ---------------------------------------------------------------------------
@@ -147,24 +161,115 @@ def test_API_11_boundary_lengths_are_accepted_and_trimmed(as_user: AsUser) -> No
 
 
 # ---------------------------------------------------------------------------
+# API-11 (titles and notes): a visible character is required; control characters are refused
+# ---------------------------------------------------------------------------
+INVISIBLE_OR_CONTROL = [
+    pytest.param("​", id="zero_width_space_only"),
+    pytest.param("‮", id="right_to_left_override_only"),
+    pytest.param("​‌‍﻿", id="format_chars_only"),
+    pytest.param("　 ", id="unicode_spaces_only"),
+    pytest.param("ok\u0007bell", id="c0_control_inside"),
+    pytest.param("ok\u009bcsi", id="c1_control_inside"),
+    pytest.param("ok\u007fdel", id="delete_inside"),
+    pytest.param("line\nbreak", id="newline_in_title"),
+]
+
+
+@pytest.mark.parametrize("title", INVISIBLE_OR_CONTROL)
+def test_API_11_invisible_or_control_issue_title_is_422(as_user: AsUser, title: str) -> None:
+    blake = as_user(TM_LEAD_2)
+    before = team_snapshot(blake, LEAD)
+    body = assert_error(
+        blake.post("/api/teams/team_lead/issues", json={"title": title}), 422, "validation_error"
+    )
+    assert [d["field"] for d in body["error"]["details"]] == ["title"], body
+    assert team_snapshot(blake, LEAD) == before
+
+
+@pytest.mark.parametrize("note", ["​", "‮​", "fixed\u0000", "a\u001bb"])
+def test_API_11_invisible_or_control_resolution_note_is_422(as_user: AsUser, note: str) -> None:
+    blake = as_user(TM_LEAD_2)
+    body = assert_error(
+        raw_request(blake, "POST", "/api/teams/team_lead/issues/i1/solve", json.dumps({"note": note})),
+        422,
+        "validation_error",
+    )
+    assert [d["field"] for d in body["error"]["details"]] == ["note"], body
+    assert "i1" in [i["id"] for i in get_ok(blake, "/api/teams/team_lead/issues")]
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["Café crème déjà vu", "Ship it 🚀", "顧客の解約", "عميل", "a​b (zero width inside visible text)"],
+)
+def test_API_11_positive_control_normal_unicode_titles_are_accepted(as_user: AsUser, title: str) -> None:
+    r = as_user(TM_LEAD).post("/api/teams/team_lead/issues", json={"title": title})
+    assert r.status_code == 201, r.text
+    assert r.json()["title"] == title
+
+
+def test_API_11_positive_control_multiline_resolution_note_is_accepted(as_user: AsUser) -> None:
+    note = "Root cause found.\nFollow-up owner assigned.\tDone."
+    r = as_user(TM_LEAD).post("/api/teams/team_lead/issues/i1/solve", json={"note": note})
+    assert r.status_code == 200, r.text
+    assert r.json()["resolution_note"] == note
+
+
+# ---------------------------------------------------------------------------
 # API-11 (strict bodies): scores must be finite JSON numbers, |v| < 10^12, at most 4 decimals; no
 # coercion; To-Do titles 1..200 trimmed characters. The bodies are sent byte for byte, because Python's
 # JSON encoder (and the server's) would otherwise accept or rewrite NaN / Infinity. contracts.md section 1.
 # ---------------------------------------------------------------------------
-SCORE_PATH = "/api/teams/team_lead/measurables/m1/scores/2026-11-09"
+# A refused score is 422 on the field "value", stores no row and leaves the team page unchanged; the
+# snapshot re-reads the scorecard, so nothing unserializable (NaN, inf) reached the store.
+REFUSED_SCORE_BODIES: list[Any] = [
+    # not finite
+    pytest.param('{"value": NaN}', id="score_nan"),
+    pytest.param('{"value": Infinity}', id="score_infinity"),
+    pytest.param('{"value": -Infinity}', id="score_minus_infinity"),
+    # |v| >= 10^12
+    pytest.param('{"value": 1e13}', id="score_1e13"),
+    pytest.param('{"value": 1e12}', id="score_exactly_1e12"),
+    pytest.param('{"value": -1000000000000}', id="score_minus_1e12"),
+    # exponents beyond any range: 422, never a 500
+    pytest.param('{"value": 1e1000000}', id="huge_exponent"),
+    pytest.param('{"value": -1E+999999999999999999}', id="max_emax"),
+    pytest.param('{"value": 1E+9999999999999999999999}', id="beyond_decimal_range"),
+    pytest.param('{"value": -1e-1000000}', id="tiny"),
+    # more than 4 decimal places, even where a float would round them away
+    pytest.param('{"value": 1.23456}', id="score_5_decimal_places"),
+    pytest.param('{"value": 1.00000000000000001}', id="float_rounds_away_17dp"),
+    pytest.param('{"value": 999999999999.00031}', id="max_magnitude_5dp"),
+    pytest.param('{"value": 0.00001}', id="below_smallest_step"),
+    pytest.param('{"value": 1.000000000000000000000000000000000001}', id="37_digits"),
+    # JSON numbers only: no strings, booleans or containers
+    pytest.param('{"value": "12"}', id="score_numeric_string"),
+    pytest.param('{"value": " 12 "}', id="padded_numeric_string"),
+    pytest.param('{"value": "1e3"}', id="exponent_string"),
+    pytest.param('{"value": "12.5"}', id="decimal_string"),
+    pytest.param('{"value": "NaN"}', id="nan_string"),
+    pytest.param('{"value": true}', id="score_true"),
+    pytest.param('{"value": false}', id="score_false"),
+    pytest.param('{"value": [12]}', id="list"),
+    pytest.param('{"value": {"v": 1}}', id="object"),
+    pytest.param("{}", id="score_missing_value"),
+]
+
+
+@pytest.mark.parametrize("body", REFUSED_SCORE_BODIES)
+def test_API_11_refused_score_value_is_422_on_value_and_nothing_is_written(
+    as_user: AsUser, body: str
+) -> None:
+    blake = as_user(TM_LEAD_2)
+    before = team_snapshot(blake, LEAD, LEAD_MEETING_PATHS)
+    err = assert_error(raw_request(blake, "PUT", SCORE_PATH, body), 422, "validation_error")
+    assert [d["field"] for d in err["error"]["details"]] == ["value"], err
+    assert stored_score("m1", "2026-11-09") is None
+    assert team_snapshot(blake, LEAD, LEAD_MEETING_PATHS) == before
+
+
 TODO_FROM_I3 = "/api/teams/team_lead/issues/i3/todos"
 RAW_INVALID_WRITES: list[Any] = [
-    pytest.param("PUT", SCORE_PATH, '{"value": NaN}', id="score_nan"),
-    pytest.param("PUT", SCORE_PATH, '{"value": Infinity}', id="score_infinity"),
-    pytest.param("PUT", SCORE_PATH, '{"value": -Infinity}', id="score_minus_infinity"),
-    pytest.param("PUT", SCORE_PATH, '{"value": 1e13}', id="score_1e13"),
-    pytest.param("PUT", SCORE_PATH, '{"value": 1e12}', id="score_exactly_1e12"),
-    pytest.param("PUT", SCORE_PATH, '{"value": -1000000000000}', id="score_minus_1e12"),
-    pytest.param("PUT", SCORE_PATH, '{"value": 1.23456}', id="score_5_decimal_places"),
-    pytest.param("PUT", SCORE_PATH, '{"value": "12"}', id="score_numeric_string"),
-    pytest.param("PUT", SCORE_PATH, '{"value": true}', id="score_true"),
-    pytest.param("PUT", SCORE_PATH, '{"value": false}', id="score_false"),
-    pytest.param("PUT", SCORE_PATH, "{}", id="score_missing_value"),
     pytest.param(
         "POST", TODO_FROM_I3, json.dumps({"title": "x" * 201, "owner_id": "u4"}), id="todo_title_201_chars"
     ),
@@ -191,9 +296,32 @@ def test_API_11_strict_values_are_422_and_nothing_is_written(
     before = team_snapshot(blake, LEAD, LEAD_MEETING_PATHS)
     assert_error(raw_request(blake, method, path, body), 422, "validation_error")
     assert team_snapshot(blake, LEAD, LEAD_MEETING_PATHS) == before
-    # nothing unserializable (NaN, inf) reached the store: the scorecard still renders
-    r = blake.get("/api/teams/team_lead/scorecard")
-    assert r.status_code == 200, f"scorecard after {body!r}: {r.status_code} {r.text}"
+
+
+def test_API_11_priority_refuses_decimal_numbers(as_user: AsUser) -> None:
+    """Bodies are parsed with decimals; the integer field `priority` must still refuse 2.0 and 2.5."""
+    blake = as_user(TM_LEAD_2)
+    for raw in ('{"priority": 2.0}', '{"priority": 2.5}'):
+        body = assert_error(
+            raw_request(blake, "PATCH", "/api/teams/team_lead/issues/i1", raw), 422, "validation_error"
+        )
+        assert [d["field"] for d in body["error"]["details"]] == ["priority"], body
+    assert get_ok(blake, "/api/teams/team_lead/issues")[1]["id"] == "i1"
+
+
+def test_API_11_decimal_rating_in_conclude_is_422_on_rating(as_user: AsUser) -> None:
+    casey = as_user(TM_LEAD)
+    meeting_id = start_meeting(casey)["id"]
+    to_conclude(casey, meeting_id)
+    body = assert_error(
+        raw_request(casey, "PUT", mt_path(LEAD, meeting_id, "/rating"), '{"rating": 8.0}'),
+        422,
+        "validation_error",
+    )
+    assert [d["field"] for d in body["error"]["details"]] == ["rating"], body
+    assert meeting_state(casey, meeting_id)["ratings"] == []
+    r = raw_request(casey, "PUT", mt_path(LEAD, meeting_id, "/rating"), '{"rating": 8}')  # positive control
+    assert r.status_code == 200 and r.json()["ratings"] == [{"user_id": TM_LEAD, "rating": 8}], r.text
 
 
 @pytest.mark.parametrize(
@@ -211,8 +339,118 @@ def test_API_11_score_bounds_positive_control(as_user: AsUser, body: str, value:
     r = raw_request(blake, "PUT", SCORE_PATH, body)
     assert r.status_code == 200, r.text
     assert r.json()["value"] == value and is_number(r.json()["value"]), r.json()
-    cell = _cell(blake, "m1", "2026-11-09")
+    cell = score_cell(blake, "m1", "2026-11-09")
     assert cell["value"] == value, cell
+
+
+@pytest.mark.parametrize(
+    ("written", "stored", "echoed"),
+    [
+        pytest.param("1.50000", "1.5000", 1.5, id="five_places_trailing_zero"),
+        pytest.param("2.000000000", "2.0000", 2.0, id="nine_zeros"),
+        pytest.param("12.34560", "12.3456", 12.3456, id="four_significant_places"),
+        pytest.param("0E+1000000", "0.0000", 0, id="zero_with_huge_exponent"),
+        pytest.param("0.00000", "0.0000", 0, id="zero_five_places"),
+        pytest.param("1.5E+2", "150.0000", 150, id="positive_exponent"),
+    ],
+)
+def test_API_11_trailing_zeros_beyond_4_places_are_accepted(
+    as_user: AsUser, written: str, stored: str, echoed: float
+) -> None:
+    blake = as_user(TM_LEAD_2)
+    r = raw_request(blake, "PUT", SCORE_PATH, f'{{"value": {written}}}')
+    assert r.status_code == 200, r.text
+    assert r.json()["value"] == echoed, r.json()
+    assert stored_score("m1", "2026-11-09") == stored
+
+
+# ---------------------------------------------------------------------------
+# AUTH-5: NUL bytes
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("method", "nul_path", "unknown_path", "body"),
+    [
+        pytest.param("GET", "/api/teams/team%00lead", f"/api/teams/{MISSING_TEAM}", None, id="team"),
+        pytest.param(
+            "GET",
+            "/api/teams/team_lead%00/scorecard",
+            f"/api/teams/{MISSING_TEAM}/scorecard",
+            None,
+            id="team_sub_route",
+        ),
+        pytest.param(
+            "PATCH",
+            "/api/teams/team_lead/issues/i%001",
+            "/api/teams/team_lead/issues/i_nope",
+            {"priority": 1},
+            id="issue",
+        ),
+        pytest.param(
+            "PATCH",
+            "/api/teams/team_lead/todos/t%0012",
+            "/api/teams/team_lead/todos/t_nope",
+            {"done": True},
+            id="todo",
+        ),
+        pytest.param(
+            "PUT",
+            "/api/teams/team_lead/measurables/m1%00/scores/2026-11-09",
+            "/api/teams/team_lead/measurables/m_nope/scores/2026-11-09",
+            {"value": 1},
+            id="measurable",
+        ),
+    ],
+)
+def test_AUTH_5_nul_in_path_id_is_404(
+    as_user: AsUser, method: str, nul_path: str, unknown_path: str, body: dict | None
+) -> None:
+    casey = as_user(TM_LEAD)
+    before = team_snapshot(casey, LEAD)
+    kwargs = {} if body is None else {"json": body}
+    r_nul = casey.request(method, nul_path, **kwargs)
+    r_unknown = casey.request(method, unknown_path, **kwargs)
+    assert_error(r_nul, 404, "not_found")
+    assert r_nul.json() == r_unknown.json(), "a NUL id is just an id that does not exist"
+    assert team_snapshot(casey, LEAD) == before
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body", "field"),
+    [
+        pytest.param("POST", "/api/teams/team_lead/issues", {"title": "a\u0000b"}, "title", id="issue_title"),
+        pytest.param(
+            "POST", "/api/teams/team_lead/issues/i1/solve", {"note": "done\u0000"}, "note", id="solve_note"
+        ),
+        pytest.param(
+            "POST",
+            "/api/teams/team_lead/issues/i3/todos",
+            {"title": "\u0000", "owner_id": TM_LEAD},
+            "title",
+            id="todo_title",
+        ),
+        pytest.param(
+            "POST",
+            "/api/teams/team_lead/issues/i3/todos",
+            {"title": "Fine", "owner_id": "u3\u0000"},
+            "owner_id",
+            id="todo_owner",
+        ),
+    ],
+)
+def test_AUTH_5_nul_in_body_string_is_422(
+    as_user: AsUser, method: str, path: str, body: dict, field: str
+) -> None:
+    casey = as_user(TM_LEAD)
+    before = team_snapshot(casey, LEAD)
+    err = assert_error(casey.request(method, path, json=body), 422, "validation_error")
+    assert [d["field"] for d in err["error"]["details"]] == [field]
+    assert team_snapshot(casey, LEAD) == before
+
+
+def test_AUTH_5_nul_in_sign_in_user_id_is_422(anon: httpx.Client) -> None:
+    r = anon.post("/api/session", json={"user_id": "u\u0000"})
+    assert_error(r, 422, "validation_error")
+    assert "l10_session" not in anon.cookies
 
 
 # ---------------------------------------------------------------------------
@@ -364,7 +602,6 @@ def test_API_11c_non_json_content_type_is_415_and_nothing_is_written(as_user: As
 # bodiless POST/DELETE passes the media-type rule of API-11c. A write whose Origin is present and not an
 # allowed origin, or whose Sec-Fetch-Site is present and not same-origin/none, is 403 before any route runs.
 # ---------------------------------------------------------------------------
-FOREIGN_ORIGIN = "http://localhost:4444"
 CROSS_ORIGIN_HEADERS: list[Any] = [
     pytest.param({"Origin": FOREIGN_ORIGIN}, id="foreign_origin"),
     pytest.param({"Origin": "null"}, id="null_origin"),
@@ -426,6 +663,70 @@ def test_API_11d_reads_are_not_affected_by_origin(as_user: AsUser) -> None:
     r = casey.get("/api/me", headers={"Origin": FOREIGN_ORIGIN, "Sec-Fetch-Site": "same-site"})
     assert r.status_code == 200, r.text
     assert "access-control-allow-origin" not in {k.lower() for k in r.headers}
+
+
+def test_API_11d_foreign_origin_with_text_plain_is_403_not_415(as_user: AsUser) -> None:
+    casey = as_user(TM_LEAD)
+    before = team_snapshot(casey, LEAD)
+    r = casey.post(
+        "/api/teams/team_lead/issues",
+        content=b'{"title": "CSRF"}',
+        headers={"Content-Type": "text/plain", "Origin": FOREIGN_ORIGIN},
+    )
+    assert_error(r, 403, "forbidden")
+    assert team_snapshot(casey, LEAD) == before
+
+
+def test_API_11d_unauthenticated_foreign_origin_write_is_403_not_401(anon: httpx.Client) -> None:
+    r = anon.post("/api/teams/team_lead/issues", json={"title": "CSRF"}, headers={"Origin": FOREIGN_ORIGIN})
+    assert_error(r, 403, "forbidden")
+    assert_error(anon.post("/api/teams/team_lead/issues", json={"title": "x"}), 401, "unauthenticated")
+
+
+@pytest.mark.parametrize(
+    ("headers", "status", "code"),
+    [
+        pytest.param([("Origin", WEB_ORIGIN), ("Origin", WEB_ORIGIN)], 403, "forbidden", id="origin_twice"),
+        pytest.param(
+            [("Origin", WEB_ORIGIN), ("Origin", FOREIGN_ORIGIN)], 403, "forbidden", id="origin_mixed"
+        ),
+        pytest.param(
+            [("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Site", "same-origin")],
+            403,
+            "forbidden",
+            id="sec_fetch_site_twice",
+        ),
+        pytest.param([("Content-Type", "text/plain")], 415, "unsupported_media_type", id="json_and_text"),
+        pytest.param([("Content-Type", "application/json")], 415, "unsupported_media_type", id="json_twice"),
+    ],
+)
+def test_API_11d_repeated_guard_headers_are_refused(
+    as_user: AsUser, headers: list[tuple[str, str]], status: int, code: str
+) -> None:
+    casey = as_user(TM_LEAD)
+    before = team_snapshot(casey, LEAD)
+    sent = [("Content-Type", "application/json"), *headers]
+    r = casey.post("/api/teams/team_lead/issues", content=b'{"title": "Twice"}', headers=sent)
+    assert_error(r, status, code)
+    assert team_snapshot(casey, LEAD) == before
+    # positive control: each header once is accepted
+    once = casey.post(
+        "/api/teams/team_lead/issues",
+        content=b'{"title": "Once"}',
+        headers={"Content-Type": "application/json", "Origin": WEB_ORIGIN, "Sec-Fetch-Site": "same-origin"},
+    )
+    assert once.status_code == 201, once.text
+
+
+# ---------------------------------------------------------------------------
+# PLAT-1: the proxy's body limit answers with the error envelope
+# ---------------------------------------------------------------------------
+def test_PLAT_1_proxy_refuses_oversized_body_with_json_envelope(fresh_seed: None) -> None:
+    web_url = os.environ.get("WEB_URL", "http://localhost:3001").rstrip("/")
+    with httpx.Client(base_url=web_url, timeout=15.0) as c:
+        r = c.post("/api/session", content=OVERSIZED, headers={"Content-Type": "application/json"})
+    assert_error(r, 413, "payload_too_large")
+    assert r.headers["content-type"].startswith("application/json")
 
 
 # ---------------------------------------------------------------------------
@@ -518,12 +819,6 @@ def test_API_13_due_date_uses_company_today_not_utc_date(as_user: AsUser) -> Non
 # ---------------------------------------------------------------------------
 # API-14: scores: last write wins; only Mondays in the 13-week window, not the future (INT-9)
 # ---------------------------------------------------------------------------
-def _cell(client: httpx.Client, measurable: str, week: str) -> dict:
-    sc = get_ok(client, "/api/teams/team_lead/scorecard")
-    m = [x for x in sc["measurables"] if x["id"] == measurable][0]
-    return [c for c in m["cells"] if c["week_start"] == week][0]
-
-
 def test_API_14_last_write_wins(as_user: AsUser) -> None:
     blake, casey = as_user(TM_LEAD_2), as_user(TM_LEAD)
     path = "/api/teams/team_lead/measurables/m1/scores/2026-11-09"
@@ -533,7 +828,7 @@ def test_API_14_last_write_wins(as_user: AsUser) -> None:
     r2 = casey.put(path, json={"value": 9})
     assert r2.status_code == 200, r2.text
     assert r2.json() == {"measurable_id": "m1", "week_start": "2026-11-09", "value": 9, "status": "off_track"}
-    assert _cell(blake, "m1", "2026-11-09") == r2.json()
+    assert score_cell(blake, "m1", "2026-11-09") == r2.json()
 
 
 @pytest.mark.parametrize(
@@ -568,7 +863,7 @@ def test_API_14_window_edges_are_editable(as_user: AsUser, week: str, value: int
     r = blake.put(f"/api/teams/team_lead/measurables/m1/scores/{week}", json={"value": value})
     assert r.status_code == 200, r.text
     assert r.json() == {"measurable_id": "m1", "week_start": week, "value": value, "status": status}
-    assert _cell(blake, "m1", week) == r.json()
+    assert score_cell(blake, "m1", week) == r.json()
 
 
 def test_API_14_measurable_of_other_team_is_404(as_user: AsUser) -> None:

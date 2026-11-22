@@ -18,7 +18,6 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -125,11 +124,6 @@ def verify_report_dates() -> list[str]:
     start = text.index('REPORT_DATES="') + len('REPORT_DATES="')
     end = text.index('"', start)
     return [line.strip() for line in text[start:end].splitlines() if line.strip()]
-
-
-@pytest.fixture(scope="session")
-def utc_instant() -> Callable[[str], datetime]:
-    return parse_ts  # type: ignore[no-any-return]
 
 
 @pytest.fixture(scope="session")

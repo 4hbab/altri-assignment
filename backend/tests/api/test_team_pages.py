@@ -21,9 +21,9 @@ API-42  created_at follows the advancing clock .................. INT-2, INT-4, 
 
 from __future__ import annotations
 
+import re
 import secrets
 import time
-from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 
@@ -41,6 +41,7 @@ from .helpers import (
     OPS,
     ROCKS,
     SALES,
+    SCORE_PATH,
     SEED,
     SEED_NOW,
     TM_LEAD,
@@ -51,6 +52,7 @@ from .helpers import (
     USERS,
     WEB_ORIGIN,
     WINDOW,
+    AsUser,
     advance_clock,
     assert_between,
     assert_error,
@@ -62,21 +64,22 @@ from .helpers import (
     login,
     oracle_report,
     pick,
+    raw_request,
     reset_stack,
+    score_cell,
     seed_score,
     seed_todo_order,
     server_now,
     server_ts,
     set_clock,
     start_meeting,
+    stored_score,
     ts,
     user_ref,
     ws_expect_close,
 )
 
 pytestmark = pytest.mark.api
-
-AsUser = Callable[[str], httpx.Client]
 
 
 # ---------------------------------------------------------------------------
@@ -153,6 +156,21 @@ def test_API_26b_replaying_a_signed_out_session_cookie_is_401_and_4401(as_user: 
         )
     assert ws_expect_close(LEAD, {**replay_headers, "Origin": WEB_ORIGIN}) == 4401
     assert "Replay" not in [i["title"] for i in get_ok(as_user(TM_LEAD_2), "/api/teams/team_lead/issues")]
+
+
+def test_API_26b_signing_in_again_revokes_the_previous_cookie(anon: httpx.Client) -> None:
+    login(anon, TM_LEAD)
+    first = anon.cookies.get("l10_session")
+    login(anon, TM_LEAD_2)  # the same browser signs in as someone else
+    second = anon.cookies.get("l10_session")
+    assert first and second and first != second
+    with http_client() as replay:
+        assert_error(
+            replay.get("/api/me", headers={"Cookie": f"l10_session={first}"}), 401, "unauthenticated"
+        )
+        r = replay.get("/api/me", headers={"Cookie": f"l10_session={second}"})
+        assert r.status_code == 200 and r.json()["id"] == TM_LEAD_2, r.text
+    assert get_ok(anon, "/api/me")["id"] == TM_LEAD_2
 
 
 def test_API_26c_unknown_or_tampered_session_id_is_401(as_user: AsUser) -> None:
@@ -372,12 +390,6 @@ def test_API_29_observer_sees_the_same_scorecard(as_user: AsUser) -> None:
 # ---------------------------------------------------------------------------
 # API-30: set, clear (null) and round-trip scores
 # ---------------------------------------------------------------------------
-def _cell(client: httpx.Client, measurable: str, week: str) -> dict:
-    sc = get_ok(client, "/api/teams/team_lead/scorecard")
-    row = [m for m in sc["measurables"] if m["id"] == measurable][0]
-    return [c for c in row["cells"] if c["week_start"] == week][0]
-
-
 @pytest.mark.parametrize(
     ("measurable", "week", "value", "status"),
     [
@@ -405,8 +417,42 @@ def test_API_30_set_and_clear_scores(
     assert r.status_code == 200, r.text
     expected = {"measurable_id": measurable, "week_start": week, "value": value, "status": status}
     assert r.json() == expected
-    assert _cell(blake, measurable, week) == expected
-    assert _cell(as_user(TM_LEAD), measurable, week) == expected
+    assert score_cell(blake, measurable, week) == expected
+    assert score_cell(as_user(TM_LEAD), measurable, week) == expected
+
+
+def _raw_value(text: str) -> str:
+    """The `value` number exactly as written in a Cell response body."""
+    match = re.search(r'"value"\s*:\s*(-?[0-9][0-9.eE+-]*)', text)
+    assert match, text
+    return match.group(1)
+
+
+@pytest.mark.parametrize(
+    ("written", "stored", "echoed"),
+    [
+        pytest.param("999999999999.0003", "999999999999.0003", "999999999999.0003", id="max_magnitude_4dp"),
+        pytest.param("-999999999999.9999", "-999999999999.9999", "-999999999999.9999", id="negative_max"),
+        pytest.param("0.0001", "0.0001", "0.0001", id="smallest_step"),
+        pytest.param("3.0", "3.0000", "3.0", id="whole_number_keeps_point"),
+        pytest.param("4.5", "4.5000", "4.5", id="one_decimal"),
+        pytest.param("12", "12.0000", "12.0", id="integer"),
+    ],
+)
+def test_API_30_score_decimal_round_trips_exactly(
+    as_user: AsUser, written: str, stored: str, echoed: str
+) -> None:
+    """Scores keep their exact decimal value end to end: parsed from the JSON text as a decimal (never a
+    float), stored exactly, and written back as the exact JSON number (contracts.md section 1)."""
+    blake = as_user(TM_LEAD_2)
+    r = raw_request(blake, "PUT", SCORE_PATH, f'{{"value": {written}}}')
+    assert r.status_code == 200, r.text
+    assert _raw_value(r.text) == echoed, r.text
+    assert stored_score("m1", "2026-11-09") == stored
+    sc = blake.get("/api/teams/team_lead/scorecard")
+    assert sc.status_code == 200
+    compact = sc.text.replace(" ", "")
+    assert f'"measurable_id":"m1","week_start":"2026-11-09","value":{echoed},' in compact, sc.text
 
 
 def test_API_30_cleared_score_makes_make_it_an_issue_unavailable_for_pending(as_user: AsUser) -> None:

@@ -9,17 +9,15 @@ INT-1   an Issue solved, or a To-Do created, while the team has an active meetin
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 
 import httpx
 import psycopg
 import pytest
 
-from .helpers import DATABASE_URL, TM_LEAD, TM_LEAD_2, TM_SALES, advance_clock, get_ok
+from .helpers import DATABASE_URL, TM_LEAD, TM_LEAD_2, TM_SALES, AsUser, advance_clock, get_ok
 
 pytestmark = pytest.mark.api
-
-AsUser = Callable[[str], httpx.Client]
 
 
 def _todo(client: httpx.Client, todo_id: str) -> dict:

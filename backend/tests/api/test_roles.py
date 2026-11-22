@@ -1,15 +1,16 @@
-"""Role rules enforced on the server: API-02, 17, 18, 19b, 23 (AUTH-4, MT-2, MT-4, MT-8, INT-10)."""
+"""Role rules enforced on the server: API-02, 15, 17, 18, 19b, 23 (AUTH-4, MT-2, MT-4, MT-8, INT-10)."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
 
 import httpx
+import psycopg
 import pytest
 
 from .helpers import (
     ADMIN,
+    DATABASE_URL,
     ENDPOINTS_BY_NAME,
     LEAD,
     LEAD_MEETING_PATHS,
@@ -18,6 +19,7 @@ from .helpers import (
     TM_LEAD_2,
     TM_LEAD_3,
     WRITE_ENDPOINTS,
+    AsUser,
     advance,
     assert_error,
     get_ok,
@@ -34,8 +36,6 @@ from .helpers import (
 )
 
 pytestmark = pytest.mark.api
-
-AsUser = Callable[[str], httpx.Client]
 
 # Observer u5 targets: an off-track cell without an Issue (m3 / Nov 2), unsolved i1, i3, overdue t31.
 OBSERVER_IDS = {"t": LEAD, "m": "m3", "w": "2026-11-02", "i": "i1", "td": "t31", "owner": TM_LEAD}
@@ -166,6 +166,25 @@ def test_API_17_non_facilitator_cannot_end_in_conclude(as_user: AsUser) -> None:
     assert_error(as_user(ADMIN).post(mt_path(LEAD, mt, "/end")), 403, "forbidden")
     assert meeting_state(facilitator, mt)["status"] == "active"
     assert get_ok(facilitator, "/api/teams/team_lead/meetings/active")["meeting"]["id"] == mt
+
+
+def test_API_15_observer_facilitator_cannot_advance_or_end(as_user: AsUser) -> None:
+    """Advance and end check the role too, not only the facilitator (defence in depth)."""
+    casey, olive = as_user(TM_LEAD), as_user(OBS_LEAD)
+    meeting_id = start_meeting(casey)["id"]
+    join(olive, meeting_id)
+    with psycopg.connect(DATABASE_URL) as conn:  # a state the API never creates: an Observer facilitating
+        conn.execute("UPDATE meetings SET facilitator_id = %s WHERE id = %s", (OBS_LEAD, meeting_id))
+    before = meeting_state(casey, meeting_id)
+    r = olive.post(mt_path(LEAD, meeting_id, "/advance"), json={"from_section": "scorecard"})
+    assert_error(r, 403, "forbidden")
+    assert_error(olive.post(mt_path(LEAD, meeting_id, "/end")), 403, "forbidden")
+    after = meeting_state(casey, meeting_id)
+    assert (
+        (after["status"], after["section"])
+        == (before["status"], before["section"])
+        == ("active", "scorecard")
+    )
 
 
 # ---------------------------------------------------------------------------

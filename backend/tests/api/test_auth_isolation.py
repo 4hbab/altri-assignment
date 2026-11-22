@@ -1,14 +1,13 @@
-"""Team isolation and authentication: API-01, 07, 08, 08b, 09, 10, 22 (AUTH-1..AUTH-4, INT-8)."""
+"""Team isolation and authentication: API-01, 07, 08, 08b, 09, 10, 22 (AUTH-1..AUTH-4, INT-8, INT-14)."""
 
 from __future__ import annotations
-
-from collections.abc import Callable
 
 import httpx
 import pytest
 
 from .helpers import (
     ADMIN,
+    FOREIGN_ORIGIN,
     LEAD,
     LEAD_IDS,
     LEAD_MEETING_PATHS,
@@ -17,6 +16,7 @@ from .helpers import (
     OBS_LEAD,
     OBS_SALES,
     OPS,
+    OVERSIZED,
     SALES,
     SEED_NOW,
     SESSION_ENDPOINTS,
@@ -28,6 +28,7 @@ from .helpers import (
     TM_SALES,
     WEB_ORIGIN,
     WRITE_ENDPOINTS,
+    AsUser,
     advance,
     assert_error,
     end,
@@ -50,8 +51,6 @@ from .helpers import (
 )
 
 pytestmark = pytest.mark.api
-
-AsUser = Callable[[str], httpx.Client]
 
 
 # ---------------------------------------------------------------------------
@@ -208,6 +207,22 @@ def test_API_01b_observer_of_sales_cannot_start_or_rate_in_leadership(as_user: A
     assert state["ratings"] == [] and [a["id"] for a in state["attendees"]] == [TM_LEAD_2, TM_LEAD]
     # positive control: in its own team the same Observer is refused for its role, with 403
     assert_error(u7.post("/api/teams/team_sales/meetings"), 403, "forbidden")
+
+
+def test_API_01b_outsider_oversized_body_is_404_not_413(as_user: AsUser) -> None:
+    lead = as_user(TM_LEAD)
+    before = team_snapshot(lead, LEAD, LEAD_MEETING_PATHS)
+    u7 = as_user(OBS_SALES)
+    headers = {"Content-Type": "application/json"}
+    r_other = u7.post("/api/teams/team_lead/issues", content=OVERSIZED, headers=headers)
+    r_missing = u7.post(f"/api/teams/{MISSING_TEAM}/issues", content=OVERSIZED, headers=headers)
+    assert_error(r_other, 404, "not_found")
+    assert r_other.json() == r_missing.json()
+    # positive control: a writer of the team gets the size refusal
+    assert_error(
+        lead.post("/api/teams/team_lead/issues", content=OVERSIZED, headers=headers), 413, "payload_too_large"
+    )
+    assert team_snapshot(lead, LEAD, LEAD_MEETING_PATHS) == before
 
 
 # ---------------------------------------------------------------------------
@@ -391,11 +406,6 @@ def _assert_ws_opens(team_id: str, client: httpx.Client, origin: str | None = WE
     assert hello["type"] == "hello"
 
 
-def test_API_10_websocket_without_session_closes_4401(anon: httpx.Client, as_user: AsUser) -> None:
-    assert ws_expect_close(LEAD, ws_headers(None)) == 4401
-    _assert_ws_opens(LEAD, as_user(TM_LEAD))
-
-
 @pytest.mark.parametrize("path", ["/api/health", "/api/users", "/api/clock", "/openapi.json", "/docs"])
 def test_API_10_public_surface_needs_no_session(anon: httpx.Client, path: str) -> None:
     r = anon.get(path)
@@ -416,12 +426,12 @@ def test_API_10_public_surface_needs_no_session(anon: httpx.Client, path: str) -
 # ---------------------------------------------------------------------------
 # API-22: WebSocket handshake rules
 # ---------------------------------------------------------------------------
-def test_API_22_ws_without_cookie_closes_4401(anon: httpx.Client, as_user: AsUser) -> None:
+def test_API_10_API_22_ws_without_session_cookie_closes_4401(as_user: AsUser) -> None:
     assert ws_expect_close(LEAD, ws_headers(None, WEB_ORIGIN)) == 4401
     _assert_ws_opens(LEAD, as_user(TM_LEAD))
 
 
-def test_API_22_ws_with_forged_cookie_closes_4401(anon: httpx.Client, as_user: AsUser) -> None:
+def test_API_22_ws_with_forged_cookie_closes_4401(as_user: AsUser) -> None:
     headers = {"Cookie": "l10_session=forged.u1.bad", "Origin": WEB_ORIGIN}
     assert ws_expect_close(LEAD, headers) == 4401
     _assert_ws_opens(LEAD, as_user(ADMIN))
@@ -457,6 +467,19 @@ def test_API_22_ws_with_foreign_origin_closes_4403(as_user: AsUser, origin: str)
     casey = as_user(TM_LEAD)
     assert ws_expect_close(LEAD, ws_headers(casey, origin)) == 4403
     _assert_ws_opens(LEAD, casey, WEB_ORIGIN)
+
+
+def test_API_22c_foreign_origin_closes_4403_before_session_and_team_checks(as_user: AsUser) -> None:
+    """INT-14 for the WebSocket: a foreign Origin gets the same 4403 whether or not the caller is signed
+    in and whether or not the team exists, so the close code reveals nothing about the victim."""
+    casey = as_user(TM_LEAD)
+    for team, client in (
+        (LEAD, casey),  # signed in, accessible team
+        (MISSING_TEAM, casey),  # signed in, no such team
+        (LEAD, None),  # not signed in
+    ):
+        code = ws_expect_close(team, ws_headers(client, FOREIGN_ORIGIN), timeout=5)
+        assert code == 4403, (team, client is not None, code)
 
 
 def test_API_22b_ws_without_origin_but_with_session_is_accepted(as_user: AsUser) -> None:

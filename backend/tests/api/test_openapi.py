@@ -83,6 +83,12 @@ def test_API_25_write_operations_document_their_request_bodies(anon: httpx.Clien
     assert found == with_body, f"missing request body schemas: {sorted(with_body - found)}"
 
 
+def test_API_25_make_issue_documents_its_409(anon: httpx.Client) -> None:
+    doc = anon.get("/openapi.json").json()
+    op = doc["paths"]["/api/teams/{team_id}/measurables/{measurable_id}/scores/{week}/issue"]["post"]
+    assert "409" in op["responses"], sorted(op["responses"])
+
+
 def test_API_25_interactive_docs_are_served(anon: httpx.Client) -> None:
     r = anon.get("/docs")
     assert r.status_code == 200

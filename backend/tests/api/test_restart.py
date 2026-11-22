@@ -5,15 +5,14 @@ from __future__ import annotations
 import os
 import subprocess
 import time
-from collections.abc import Callable
 from datetime import timedelta
 
-import httpx
 import pytest
 
 from .helpers import (
     REPO_ROOT,
     TM_LEAD,
+    AsUser,
     advance_clock,
     assert_timer_consistent,
     http_client,
@@ -27,7 +26,6 @@ from .helpers import (
 
 pytestmark = [pytest.mark.api, pytest.mark.restart]
 
-AsUser = Callable[[str], httpx.Client]
 
 DEFAULT_RESTART_CMD = (
     "docker compose -p l10-verify -f docker-compose.yml -f docker-compose.test.yml restart api"

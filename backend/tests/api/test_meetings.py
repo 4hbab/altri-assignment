@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from datetime import date, timedelta
 
 import httpx
@@ -22,6 +21,7 @@ from .helpers import (
     TM_LEAD_3,
     TODOS,
     USERS,
+    AsUser,
     advance,
     advance_clock,
     assert_between,
@@ -48,8 +48,6 @@ from .helpers import (
 )
 
 pytestmark = pytest.mark.api
-
-AsUser = Callable[[str], httpx.Client]
 
 
 # ---------------------------------------------------------------------------

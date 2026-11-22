@@ -3,17 +3,18 @@
 API-43  full lifecycle; summary computed from what happened ...... MT-1..4, MT-8..10, INT-1, INT-3, RULE-7
 API-44  MeetingState timer fields per section with the test clock . MT-1, MT-5, INT-4
 API-45  join: idempotent, Observers allowed, ended -> 409 ......... MT-3, AUTH-3
-API-46  seeded mt1 / mt2 MeetingState ............................ MT-9, INT-1, INT-3, RULE-7
+API-46  seeded mt1 / mt2 MeetingState; summaries after their week left the window; an ended meeting's
+        timer is stopped at ended_at .............................. MT-5, MT-9, INT-1, INT-3, INT-18, RULE-7
 API-47  summary lifecycle: active -> 409; next meeting allowed .... MT-2, MT-9, INT-1
+API-47c back-to-back meetings in the same second share nothing ... INT-1
+API-47d `end` racing a solve / Add To-Do returns what GET /summary returns
 """
 
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable
 from datetime import date, timedelta
 
-import httpx
 import pytest
 
 from .helpers import (
@@ -32,6 +33,7 @@ from .helpers import (
     TM_SALES,
     TODO_KEYS,
     USERS,
+    AsUser,
     advance,
     advance_clock,
     assert_between,
@@ -49,6 +51,8 @@ from .helpers import (
     oracle_report,
     pick,
     rate,
+    reset_stack,
+    run_concurrently,
     server_now,
     server_ts,
     set_clock,
@@ -59,8 +63,6 @@ from .helpers import (
 )
 
 pytestmark = pytest.mark.api
-
-AsUser = Callable[[str], httpx.Client]
 
 
 def attendee(user_id: str) -> dict:
@@ -341,6 +343,61 @@ def test_API_46_seeded_meeting_state(as_user: AsUser, meeting_id: str) -> None:
     assert s["section"] in {"scorecard", "ids", "conclude"}
 
 
+REPORT_KEYS = (
+    "scorecard_week",
+    "measurable_status",
+    "issues_solved",
+    "todos_created",
+    "attendee_ids",
+    "rating",
+)
+
+
+@pytest.mark.parametrize("now", ["2027-01-20T15:00:00Z", "2027-02-01T15:00:00Z"])
+def test_API_46_seeded_summaries_match_the_oracle_after_their_week_left_the_window(
+    as_user: AsUser, now: str
+) -> None:
+    """The scores of the reviewed week are loaded, not only the 13-week window's."""
+    reset_stack(now)
+    casey = as_user(TM_LEAD)  # signs in after the reset
+    expected = oracle_report(now)["teams"][LEAD]["meetings"]
+    assert expected["mt1"]["measurable_status"] == {
+        "m1": "on_track",
+        "m2": "on_track",
+        "m3": "on_track",
+        "m4": "on_track",
+        "m5": "off_track",
+    }, "the oracle's mt1 statuses (Oct 19) do not depend on the date"
+    for mt in ("mt1", "mt2"):
+        summary = get_ok(casey, mt_path(LEAD, mt, "/summary"))
+        assert {k: summary[k] for k in REPORT_KEYS} == expected[mt], mt
+
+
+@pytest.mark.parametrize(("meeting_id", "elapsed", "over"), [("mt1", 600, False), ("mt2", 900, True)])
+def test_API_46_ended_meeting_timer_is_stopped_at_ended_at(
+    as_user: AsUser, meeting_id: str, elapsed: int, over: bool
+) -> None:
+    """INT-18: mt1 Conclude 16:05 -> 16:15 = 600 s (equal is not over), mt2 16:05 -> 16:20 = 900 s (over),
+    and the values do not move with the clock."""
+    casey = as_user(TM_LEAD)
+    s = get_ok(casey, mt_path(LEAD, meeting_id))
+    assert (s["section"], s["section_elapsed_seconds"], s["over_time"]) == ("conclude", elapsed, over)
+    advance_clock(3600)
+    later = get_ok(casey, mt_path(LEAD, meeting_id))
+    assert (later["section_elapsed_seconds"], later["over_time"]) == (elapsed, over)
+
+
+def test_API_46_meeting_ended_by_the_api_keeps_its_final_elapsed(as_user: AsUser) -> None:
+    casey = as_user(TM_LEAD)
+    mt = start_meeting(casey)["id"]
+    advance_clock(100)
+    end(casey, mt)
+    first = get_ok(casey, mt_path(LEAD, mt))
+    assert first["status"] == "ended" and 100 <= first["section_elapsed_seconds"] <= 110
+    advance_clock(1000)
+    assert get_ok(casey, mt_path(LEAD, mt))["section_elapsed_seconds"] == first["section_elapsed_seconds"]
+
+
 # ---------------------------------------------------------------------------
 # API-47: summary availability and the next meeting
 # ---------------------------------------------------------------------------
@@ -376,3 +433,72 @@ def test_API_47_unknown_meeting_is_404(as_user: AsUser) -> None:
     assert_error(casey.get(mt_path(LEAD, "mt_nope")), 404, "not_found")
     assert_error(casey.get(mt_path(LEAD, "mt_nope", "/summary")), 404, "not_found")
     assert get_ok(casey, mt_path(LEAD, "mt1", "/summary"))["meeting_id"] == "mt1"  # positive control
+
+
+def test_API_47c_back_to_back_meetings_in_the_same_second_share_nothing(as_user: AsUser) -> None:
+    """INT-1 with stored links: the next meeting starts empty and the earlier summary does not change."""
+    casey, dana = as_user(TM_LEAD), as_user(TM_LEAD_3)
+    first = start_meeting(casey)["id"]
+    r = casey.post("/api/teams/team_lead/issues/i3/solve", json={"note": "Solved in the first meeting"})
+    assert r.status_code == 200, r.text
+    r = casey.post(
+        "/api/teams/team_lead/issues/i3/todos", json={"title": "First follow-up", "owner_id": TM_LEAD}
+    )
+    assert r.status_code == 201, r.text
+    first_todo = r.json()["id"]
+    first_summary = end(casey, first)
+    assert first_summary["issues_solved"] == ["i3"] and first_summary["todos_created"] == [first_todo]
+
+    # No clock advance: pin the clock back to the first meeting's end, so the next meeting starts (and
+    # its records are written) in the very second the first one ended.
+    set_clock(first_summary["ended_at"])
+    second = start_meeting(dana)
+    assert second["started_at"] == first_summary["ended_at"], "the test needs the same second"
+    assert second["issues_solved"] == [] and second["todos_created"] == [], "the next meeting starts empty"
+    r = dana.post("/api/teams/team_lead/issues/i1/solve", json={"note": "Solved in the second meeting"})
+    assert r.status_code == 200, r.text
+    assert r.json()["solved_at"] == first_summary["ended_at"], "the test needs the same second"
+    r = dana.post(
+        "/api/teams/team_lead/issues/i1/todos", json={"title": "Second follow-up", "owner_id": TM_LEAD}
+    )
+    assert r.status_code == 201, r.text
+    second_todo = r.json()["id"]
+
+    state = meeting_state(dana, second["id"])
+    assert [i["id"] for i in state["issues_solved"]] == ["i1"]
+    assert [t["id"] for t in state["todos_created"]] == [second_todo]
+    assert get_ok(casey, mt_path(LEAD, first, "/summary")) == first_summary, (
+        "the earlier summary is unchanged"
+    )
+    ended = end(dana, second["id"])
+    assert ended["issues_solved"] == ["i1"] and ended["todos_created"] == [second_todo]
+    assert get_ok(casey, mt_path(LEAD, first, "/summary")) == first_summary
+    first_state = meeting_state(casey, first)
+    assert [i["id"] for i in first_state["issues_solved"]] == ["i3"]
+    assert [t["id"] for t in first_state["todos_created"]] == [first_todo]
+
+
+@pytest.mark.parametrize("issue_id", ["i1", "i2", "i3", "i4", "i5"])
+def test_API_47d_end_racing_a_solve_returns_the_summary_that_get_returns(
+    as_user: AsUser, issue_id: str
+) -> None:
+    casey, dana = as_user(TM_LEAD), as_user(TM_LEAD_3)
+    meeting_id = start_meeting(casey)["id"]
+    join(dana, meeting_id)
+    responses = run_concurrently(
+        [
+            lambda: casey.post(mt_path(LEAD, meeting_id, "/end")),
+            lambda: dana.post(
+                f"/api/teams/team_lead/issues/{issue_id}/solve", json={"note": "Racing the end"}
+            ),
+            lambda: dana.post(
+                f"/api/teams/team_lead/issues/{issue_id}/todos", json={"title": "Racing", "owner_id": TM_LEAD}
+            ),
+        ]
+    )
+    ended, solved, todo = responses
+    assert ended.status_code == 200, ended.text
+    assert solved.status_code == 200, solved.text
+    assert todo.status_code == 201, todo.text
+    assert get_ok(casey, mt_path(LEAD, meeting_id, "/summary")) == ended.json()
+    assert get_ok(dana, mt_path(LEAD, meeting_id, "/summary"))["issues_solved"] in ([], [issue_id])

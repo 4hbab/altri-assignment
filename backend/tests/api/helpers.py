@@ -27,6 +27,7 @@ from types import ModuleType
 from typing import Any
 
 import httpx
+import psycopg
 import pytest
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import ClientConnection, connect
@@ -73,23 +74,21 @@ TM_OPS: str = harness.TM_OPS
 
 LEAD, SALES, OPS = "team_lead", "team_sales", "team_ops"
 MISSING_TEAM = "team_does_not_exist"
+FOREIGN_ORIGIN = "http://localhost:4444"  # same site as the web origin (every localhost port), other origin
+OVERSIZED = json.dumps({"title": "x" * (70 * 1024)})  # over the API's and the proxy's body limit
+
+AsUser = Callable[[str], httpx.Client]  # the `as_user` fixture: sign in as a user id, get a client
 
 # ---------------------------------------------------------------------------
 # Seed-derived expectations
 # ---------------------------------------------------------------------------
 USERS = {u["id"]: u for u in SEED["users"]}
-TEAMS = {t["id"]: t for t in SEED["teams"]}
 MEASURABLES = {m["id"]: m for m in SEED["measurables"]}
 ISSUES = {i["id"]: i for i in SEED["issues"]}
 TODOS = {t["id"]: t for t in SEED["todos"]}
 ROCKS = {r["id"]: r for r in SEED["rocks"]}
 MEETINGS = {m["id"]: m for m in SEED["meetings"]}
-MEMBERS = {
-    t["id"]: sorted(ms["user_id"] for ms in SEED["memberships"] if ms["team_id"] == t["id"])
-    for t in SEED["teams"]
-}
 
-DEFAULT_TODAY = date(2026, 11, 11)
 CURRENT_WEEK = "2026-11-09"
 LAST_CLOSED_WEEK = "2026-11-02"
 WINDOW = [(date(2026, 8, 17) + timedelta(weeks=k)).isoformat() for k in range(13)]  # Aug 17 .. Nov 9
@@ -244,10 +243,6 @@ def pick(d: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
     return {k: d[k] for k in keys}
 
 
-def by_id(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return sorted(items, key=lambda x: str(x["id"]))
-
-
 # ---------------------------------------------------------------------------
 # Timestamps and the server clock
 # ---------------------------------------------------------------------------
@@ -329,6 +324,29 @@ def get_ok(client: httpx.Client, path: str) -> Any:
     r = client.get(path)
     assert r.status_code == 200, f"GET {path}: {r.status_code} {r.text}"
     return r.json()
+
+
+# ---------------------------------------------------------------------------
+# Scores
+# ---------------------------------------------------------------------------
+SCORE_PATH = f"/api/teams/{LEAD}/measurables/m1/scores/{CURRENT_WEEK}"
+
+
+def score_cell(client: httpx.Client, measurable: str, week: str) -> dict[str, Any]:
+    """One Leadership scorecard cell, as the scorecard endpoint shows it."""
+    sc = get_ok(client, f"/api/teams/{LEAD}/scorecard")
+    row = [m for m in sc["measurables"] if m["id"] == measurable][0]
+    return dict([c for c in row["cells"] if c["week_start"] == week][0])
+
+
+def stored_score(measurable_id: str, week: str) -> str | None:
+    """The stored score as Postgres prints the NUMERIC (exact, 4 places), or None when no row exists."""
+    with psycopg.connect(DATABASE_URL) as conn:
+        row = conn.execute(
+            "SELECT value::text FROM scores WHERE measurable_id = %s AND week_start = %s",
+            (measurable_id, week),
+        ).fetchone()
+    return None if row is None else str(row[0])
 
 
 def team_snapshot(client: httpx.Client, team_id: str, extra_paths: tuple[str, ...] = ()) -> dict[str, Any]:
@@ -591,6 +609,17 @@ def ws_expect_close(team_id: str, headers: dict[str, str], timeout: float = 3.0)
     finally:
         ws.close()
     pytest.fail(f"expected the socket to {team_id} to close, but received {raw!r}")
+
+
+def ws_close_code(ws: ClientConnection, timeout: float = 3.0) -> int | None:
+    """Read an open socket until the server closes it and return the close code (messages are skipped)."""
+    try:
+        while True:
+            ws_recv_json(ws, timeout=timeout)
+    except ConnectionClosed as exc:
+        return exc.rcvd.code if exc.rcvd is not None else None
+    except TimeoutError:
+        pytest.fail("the socket stayed open")
 
 
 def ws_open(

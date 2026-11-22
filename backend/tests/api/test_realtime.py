@@ -1,6 +1,7 @@
 """Real-time channel at API level: API-48..API-51 (handshake rules are API-22, client messages API-23).
 
-API-48  hello snapshot on connect and on reconnect ............... MT-7, INT-4
+API-26b a revoked session's sockets close with 4401 (sign-out, signing in again) AUTH-1
+API-48  hello snapshot on connect and on reconnect; the test reset closes every socket MT-7, INT-4
 API-49  meeting broadcasts within 1 s, only to the same team ...... MT-6, AUTH-3
 API-50  invalidate per resource within 1 s, only to the same team . MT-6, AUTH-3, SC-2, IS-*, TD-3
 API-51  time_sync after a test clock change; ping / pong ......... INT-4, MT-5
@@ -27,6 +28,7 @@ from .helpers import (
     TM_LEAD_2,
     TM_OPS,
     TM_SALES,
+    AsUser,
     advance,
     advance_clock,
     assert_timer_consistent,
@@ -37,6 +39,7 @@ from .helpers import (
     meeting_state,
     mt_path,
     rate,
+    reset_stack,
     server_ts,
     set_clock,
     start_meeting,
@@ -44,6 +47,7 @@ from .helpers import (
     to_conclude,
     ts,
     ws_assert_silent,
+    ws_close_code,
     ws_drain,
     ws_kill_transport,
     ws_recv_json,
@@ -52,7 +56,6 @@ from .helpers import (
 
 pytestmark = pytest.mark.api
 
-AsUser = Callable[[str], httpx.Client]
 SYNC_BUDGET_S = 1.0  # MT-6: "within about a second"
 
 
@@ -109,6 +112,48 @@ def test_API_48_observer_and_admin_late_join_get_snapshot(as_user: AsUser, socke
         assert hello["meeting"]["id"] == mt
         assert hello["meeting"]["section"] == "conclude"
         assert hello["meeting"]["average_rating"] == 8.0
+
+
+def test_API_48_test_reset_closes_every_socket(as_user: AsUser, sockets) -> None:
+    """The test reset clears every session, so it closes every open socket with 4401."""
+    ws, _ = sockets.open(LEAD, as_user(TM_LEAD))
+    ws_drain(ws, quiet=0.2)
+    reset_stack()
+    assert ws_close_code(ws) == 4401
+
+
+# ---------------------------------------------------------------------------
+# API-26b: a revoked session stops receiving team data at once, not only on its next REST call
+# ---------------------------------------------------------------------------
+def test_API_26b_sign_out_closes_that_sessions_sockets(as_user: AsUser, sockets) -> None:
+    casey, blake = as_user(TM_LEAD), as_user(TM_LEAD_2)
+    casey_ws, _ = sockets.open(LEAD, casey)
+    blake_ws, _ = sockets.open(LEAD, blake)
+    ws_drain(casey_ws, quiet=0.2)
+    assert casey.delete("/api/session").status_code == 204
+    assert ws_close_code(casey_ws) == 4401
+    # another user's socket is untouched and still receives team messages
+    r = blake.post("/api/teams/team_lead/issues", json={"title": "After a sign-out"})
+    assert r.status_code == 201, r.text
+    msgs = ws_drain(blake_ws, quiet=0.5)
+    assert any(m["type"] == "invalidate" and "issues" in m["resources"] for m in msgs), msgs
+
+
+def test_API_26b_signing_in_again_closes_the_old_sessions_socket(as_user: AsUser, sockets) -> None:
+    casey = as_user(TM_LEAD)
+    old_ws, _ = sockets.open(LEAD, casey)
+    ws_drain(old_ws, quiet=0.2)
+    old_cookie = casey.cookies["l10_session"]
+    r = casey.post("/api/session", json={"user_id": TM_LEAD_2})  # same jar: the old cookie is sent
+    assert r.status_code == 200, r.text
+    assert casey.cookies["l10_session"] != old_cookie
+    assert ws_close_code(old_ws) == 4401
+    new_ws, hello = sockets.open(LEAD, casey)  # the new session's socket works
+    assert hello["type"] == "hello"
+    started = start_meeting(casey)  # now as u2 (Blake), a Leadership Team Member
+    assert started["facilitator"]["id"] == TM_LEAD_2
+    msgs = ws_drain(new_ws, quiet=0.5)
+    assert any(m["type"] == "meeting" and m["meeting"]["id"] == started["id"] for m in msgs), msgs
 
 
 # ---------------------------------------------------------------------------

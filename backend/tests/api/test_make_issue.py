@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
-import httpx
 import pytest
 
 from .helpers import (
@@ -15,6 +12,7 @@ from .helpers import (
     TM_LEAD,
     TM_LEAD_2,
     TM_SALES,
+    AsUser,
     assert_between,
     assert_error,
     expected_issue,
@@ -27,8 +25,6 @@ from .helpers import (
 )
 
 pytestmark = pytest.mark.api
-
-AsUser = Callable[[str], httpx.Client]
 
 
 def make_issue_path(team: str, measurable: str, week: str) -> str:
@@ -109,6 +105,19 @@ def test_API_04_existing_unsolved_issue_i5_is_returned(as_user: AsUser) -> None:
     assert r.json()["owner"] == user_ref("u2"), "the existing Issue keeps its owner (Blake), not the clicker"
     assert team_snapshot(casey, LEAD, LEAD_MEETING_PATHS) == before, "nothing is created or changed"
     assert [i["id"] for i in get_ok(casey, "/api/teams/team_lead/issues")] == ["i2", "i1", "i5", "i3", "i4"]
+
+
+def test_API_04_existing_issue_is_returned_even_after_the_cell_went_on_track(as_user: AsUser) -> None:
+    """The unsolved linked Issue is returned whatever the cell's status is now (brief 2.5/2.6); the
+    off-track and week rules apply only to creating a new Issue (API-06)."""
+    blake = as_user(TM_LEAD_2)
+    r = blake.put("/api/teams/team_lead/measurables/m1/scores/2026-11-02", json={"value": 12})
+    assert r.status_code == 200 and r.json()["status"] == "on_track", r.text
+    r = blake.post(make_issue_path(LEAD, "m1", "2026-11-02"))
+    assert r.status_code == 200, r.text
+    assert r.json() == expected_issue("i5")
+    # nothing was created
+    assert [i["id"] for i in get_ok(blake, "/api/teams/team_lead/issues")] == ["i2", "i1", "i5", "i3", "i4"]
 
 
 # ---------------------------------------------------------------------------
