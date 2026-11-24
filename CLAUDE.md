@@ -2,10 +2,10 @@
 
 This is a Ninety (EOS edition) style **Level 10 meeting** app for a senior AI-first engineering assessment. The grade comes from design quality, rule correctness against a hidden answer key, security, tests and usability. A solid core beats a wide, shaky one.
 
-**New here? Read `docs/HANDOFF.md` first.** It covers the status, the decisions, the environment facts and the implementation plan.
+**New here?** Read `README.md`, then `docs/how-it-was-built.md` (process, review loop, how to run the gate), `docs/requirements.md` and `docs/contracts.md`.
 
 ## Sources of truth
-- `docs/brief/`: the **original** assessment brief (`assessment-brief.docx`, a Markdown conversion `assessment-brief.md`) and the starter README with the rules report format (`starter-README.md`). When anything below disagrees with it, the brief wins; fix the derived doc.
+- The **original** assessment brief and its starter README (rules report format) are not in this repository. `docs/requirements.md` is their distilled, ID'd version; when in doubt, ask the human for the brief, and fix the derived doc if it disagrees.
 - `docs/requirements.md`: every requirement has an ID (PLAT, AUTH, SC, IS, TD, RK, MT, RULE, REP, TEST, DOC). Our interpretations of gaps in the brief are INT-*. Seed traps are listed at the end.
 - `docs/verification/`: the test plan (RT/API/DB/REP cases), the Playwright spec list (E2E-*), and how verification works.
 - `seed.json`: the starting state. Keep its ids.

@@ -18,7 +18,7 @@ Your job is to find defects that would cost those points. You do **not** edit fi
 
 ## Inputs
 - The diff range and the requirement or case IDs the change claims.
-- Ground truth: the original brief `docs/brief/assessment-brief.md` and `docs/brief/starter-README.md` (these win over everything derived), then `docs/requirements.md` (including INT-* and "Seed facts and planted traps"), `docs/verification/test-plan.md`, `docs/verification/e2e-spec-list.md`, `seed.json`, `tests/oracle/expected_report.py`.
+- Ground truth: `docs/requirements.md` (distilled from the original brief, which is not in the repo) (including INT-* and "Seed facts and planted traps"), `docs/verification/test-plan.md`, `docs/verification/e2e-spec-list.md`, `seed.json`, `tests/oracle/expected_report.py`.
 
 ## Procedure
 1. `git diff <range> --stat`, then read every changed file in full. Read beyond the diff wherever a changed function is called or calls into something.

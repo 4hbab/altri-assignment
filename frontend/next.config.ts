@@ -4,7 +4,7 @@ import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
 /**
  * Production: the browser talks to the API on the SAME ORIGIN. A reverse proxy in front of
  * `web` and `api` routes `/api/*` (including the WebSocket `/api/teams/{teamId}/ws`) to FastAPI.
- * Next.js rewrites do not reliably proxy WebSocket upgrades (HANDOFF trap 2), so production
+ * Next.js rewrites do not reliably proxy WebSocket upgrades (see nginx.conf), so production
  * never relies on them.
  *
  * `next dev` convenience only: when API_PROXY_TARGET is set (e.g. http://localhost:8001), plain

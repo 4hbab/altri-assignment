@@ -1,6 +1,6 @@
 # Requirements
 
-This is the source of truth for **what** to build. It is distilled from the original assessment brief in [`docs/brief/`](brief/) (`assessment-brief.docx`, with a Markdown conversion), the starter `README.md` (report format), and `seed.json`.
+This is the source of truth for **what** to build. It is distilled from the original assessment brief and its starter README (the rules report format), neither of which is in this repository, and from `seed.json`.
 Every requirement has an ID. Tests, commits and reviews refer to these IDs. `docs/verification/test-plan.md` maps each ID to the tests that prove it.
 Where the brief is silent or ambiguous, we make a call and record it as an **INT-*** interpretation below. Interpretations are listed in the final README as assumptions.
 
