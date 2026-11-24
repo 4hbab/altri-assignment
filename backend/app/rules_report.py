@@ -9,7 +9,7 @@ Every value is computed from the rows in the configured database by the pure rul
 - `measurable_status`: every measurable x the 13 weeks ending with the current week (RULE-1);
 - `todo_completion`: every one of those weeks, null when nothing is due (RULE-2);
 - `overdue_todos`: not done and due before today (RULE-3);
-- `rocks`: the current quarter's Rocks only (INT-12), status and progress (RULE-4, RULE-5, INT-5);
+- `rocks`: every Rock of the team, whatever its quarter (INT-12), status and progress (RULE-4, RULE-5, INT-5);
 - `issue_order`: unsolved Issues in Issue order (RULE-6, INT-7);
 - `meetings`: meetings ended by now. `scorecard_week` is the week before the meeting's week (INT-3), with
   its statuses judged from that week's scores even once it has left the 13-week window; Issues solved and
@@ -37,7 +37,7 @@ from .config import Settings, get_settings
 from .db import make_engine
 from .domain.rules import is_overdue, measurable_status, rock_progress, rock_status
 from .domain.rules import issue_order as order_issues
-from .domain.time import current_week, quarter_of, require_aware, scorecard_weeks, today
+from .domain.time import current_week, require_aware, scorecard_weeks, today
 from .queries import (
     load_ended_meetings,
     load_issues,
@@ -88,7 +88,7 @@ def compute_report(conn: Connection, now: datetime) -> JSONDict:
     scores = load_scores(conn, team_ids, score_weeks)
     todos = _by_team(load_todos(conn, team_ids, now))
     issues = _by_team(load_issues(conn, team_ids, now))
-    rocks = _by_team(load_rocks(conn, team_ids, quarter_of(local_today)))
+    rocks = _by_team(load_rocks(conn, team_ids))
 
     teams: JSONDict = {}
     for tid in team_ids:

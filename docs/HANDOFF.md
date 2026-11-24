@@ -63,7 +63,7 @@ You are picking up a take-home assessment that is fully specified and fully test
 **From the user:**
 - **The brief is committed** in `docs/brief/`.
 - **INT-13, report "as of now".** A record timestamped after `APP_NOW` counts as not having happened yet. The user accepted this; it is the most uncertain call, and it only matters for report dates earlier than the seed's now.
-- **INT-12, the report lists only current-quarter Rocks.** The user said "let it be".
+- **INT-12, the report lists every Rock, whatever its quarter.** Changed on review (the user chose it): the Team page still shows the current quarter only.
 
 **Design decisions** (full detail in `docs/requirements.md` section 4 and `docs/contracts.md`):
 - **Clock (INT-4):**

@@ -106,8 +106,13 @@ def test_other_dates():
     # earlier date: mt2 hasn't ended yet, so only mt1 is reported
     early = at("2026-11-04T16:00:00Z")["teams"]["team_lead"]
     assert list(early["meetings"]) == ["mt1"]
-    # next quarter: no Q1 rocks seeded (INT-12)
-    assert at("2027-01-04T15:00:00Z")["teams"]["team_lead"]["rocks"] == {}
+    # next quarter: the Q4 Rocks are still reported (INT-12), judged at the new today: every
+    # unfinished Milestone of r1 and r2 is now past due, r4 is seeded off track, r3 stays complete
+    q1 = at("2027-01-04T15:00:00Z")["teams"]["team_lead"]["rocks"]
+    assert {k: (v["status"], v["progress_percent"]) for k, v in q1.items()} == {
+        "r1": ("off_track", 33), "r2": ("off_track", 13), "r3": ("complete", 100),
+        "r4": ("off_track", 0), "r5": ("on_track", 0),
+    }
 
 
 def test_cdt_side_week_boundary():

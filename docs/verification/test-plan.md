@@ -249,5 +249,5 @@ Sub-cases (`RT-04b`, `DB-07c`, …) sharpen a parent case. Each is named after i
 | INT-9 | API-14 |
 | INT-10 | API-19, API-16c, DB-11 |
 | INT-11 | API-15, API-16, E2E-23 |
-| INT-12 | RT-22 (2027-01-04), API-40 |
+| INT-12 | RT-22 (2027-01-04: report lists every Rock), oracle self-test, API-40 (page: current quarter only) |
 | INT-13 | RT-22 (2026-11-02T05:30Z, 2026-11-04T15:50Z) |

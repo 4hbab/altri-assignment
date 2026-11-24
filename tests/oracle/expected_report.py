@@ -65,9 +65,6 @@ class Oracle:
         """True if the timestamp exists and is not after APP_NOW (INT-2)."""
         return ts is not None and parse_ts(ts) <= self.now
 
-    def quarter_of(self, d: date) -> str:
-        return f"{d.year}-Q{(d.month - 1) // 3 + 1}"
-
     # ---- rules --------------------------------------------------------
     def score(self, measurable_id: str, week: date):
         for s in self.seed["scores"]:
@@ -165,7 +162,6 @@ class Oracle:
     # ---- report -------------------------------------------------------
     def report(self) -> dict:
         weeks = [self.current_week - timedelta(weeks=i) for i in range(WEEKS_SHOWN - 1, -1, -1)]
-        quarter = self.quarter_of(self.today)
         out = {"now": fmt_ts(self.now), "teams": {}}
         for team in self.seed["teams"]:
             tid = team["id"]
@@ -177,10 +173,9 @@ class Oracle:
                 },
                 "todo_completion": {w.isoformat(): self.todo_completion(tid, w) for w in weeks},
                 "overdue_todos": self.overdue_todos(tid),
-                "rocks": {
-                    r["id"]: self.rock(r) for r in self.seed["rocks"]
-                    if r["team_id"] == tid and r["quarter"] == quarter
-                },
+                # Every Rock of the team, whatever its quarter (INT-12): the report format sets no quarter
+                # limit, and the brief's "current quarter" is about what the Team page shows.
+                "rocks": {r["id"]: self.rock(r) for r in self.seed["rocks"] if r["team_id"] == tid},
                 "issue_order": self.issue_order(tid),
                 "meetings": {
                     mt["id"]: self.meeting_summary(mt, measurables)
