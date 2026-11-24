@@ -15,8 +15,8 @@ Every value is computed from the rows in the configured database by the pure rul
 - `issue_order`: unsolved Issues in Issue order (RULE-6, INT-7);
 - `meetings`: meetings ended by now. `scorecard_week` is the week before the meeting's week (INT-3), with
   its statuses judged from that week's scores even once it has left the 13-week window; Issues solved and
-  To-Dos created "during the meeting" per INT-1 (app.summaries: the stored meeting links for meetings the
-  app ran, the [started_at, ended_at] window for the seeded ones); rating per RULE-7.
+  To-Dos created "during the meeting" per INT-1 (app.summaries: the records linked to the meeting; the
+  seed links the seeded meetings' records from their [started_at, ended_at] windows); rating per RULE-7.
 
 The report reads `now` as given (the CLI passes APP_NOW exactly), never the live clock (INT-4).
 """

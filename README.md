@@ -43,7 +43,7 @@ Prints the starter-README JSON for `APP_NOW` on a freshly seeded database: `--re
 - Past summaries are computed on read, so editing an old score changes an old summary (a snapshot design is in the decision record).
 - Only the facilitator advances or ends a meeting (no handoff, per the brief): if they leave, the meeting stays open until they come back, and the team can't start another.
 - No pagination or rate limits; plain HTTP on localhost (no `Secure` cookie); dev credentials in compose (the DB isn't published).
-- Security audit and diff reviews: no open findings. Not covered: a cap on WebSocket connections across sessions. Role rules are also enforced in Postgres, but a later role or membership change isn't re-checked against existing rows.
+- Security audit and diff reviews: no open findings. Not covered: a cap on WebSocket connections across sessions; a reset run from the CLI doesn't close already-open sockets (the next ping does once the session is gone). Role rules are also enforced in Postgres, but a later role or membership change isn't re-checked against existing rows.
 - Out of scope per the brief: sign-up, email, CRUD of teams/users/Measurables/Rocks, meeting history.
 
 ## AI tools used

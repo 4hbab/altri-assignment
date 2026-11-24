@@ -60,6 +60,8 @@ The rule functions take `now` and `tz` as parameters, so most cases are plain un
 | API-08b | Admin u1 creates an Issue in Sales and uses Make it an Issue on (m6, Nov 2) (INT-6) | 201, owner u1 | ✅ |
 | API-09 | Team switcher endpoint: u2 → [lead, sales]; u1 → all 3; u5 → [lead] | Exact lists | ✅ |
 | API-10 | Unauthenticated request to every endpoint except the sign-in surface (`GET` user list for the switcher, session create) and `/api/health`, `/api/clock`, `/openapi.json`, `/docs` | 401 | ✅ |
+| API-10e | A session older than 30 days (application clock) | 401; one second earlier 200; an open socket closes 4401 on its next ping | ✅ |
+| API-10f | 22 sign-ins as one user | the 2 oldest cookies 401, 20 rows kept; other users untouched; 30 concurrent sign-ins also leave 20 (advisory lock) | ✅ |
 | API-11 | Validation: Issue with empty or whitespace title; priority 0/6/"x"; solve without note; score non-numeric | 422, nothing written | ✅ |
 | API-12 | Owner validation (INT-6): u5 (Observer) or u6 (Team Member not in Leadership) as To-Do owner in Leadership → 422; u1 (Admin, not in Sales) as To-Do owner in Sales → 201 | 422 / 201 | ✅ |
 | API-13 | Add To-Do from Issue: due date = today + 7 (Nov 18); `source_issue_id` set | Exact values | ✅ |
@@ -77,12 +79,8 @@ The rule functions take `now` and `tz` as parameters, so most cases are plain un
 | API-23 | Real-time channel: a message from a non-facilitator claiming an advance | Ignored or rejected; state unchanged | ✅ |
 | API-24 | Test-only clock endpoint when `APP_ENV != test` | 404 | ✅ |
 | API-24b | API startup on a database whose company is in another time zone (INT-19) | refuses to start (RuntimeError); seeded Chicago company starts | ✅ |
-| API-25b | `/docs` loads one exact Swagger UI release with SRI hashes, under a CSP allowing only those assets and the inline init script (by hash) | as stated | ✅ |
-| API-10e | A session older than 30 days (application clock) | 401; one second earlier 200 | ✅ |
-| API-10f | 22 sign-ins as one user | the 2 oldest cookies 401, 20 rows kept; other users untouched | ✅ |
-| API-43b | `GET /api/agenda` | the MeetingState agenda; anonymous 401 | ✅ |
-| IS-4b | Priority on a solved Issue | 409, priority unchanged; an open Issue 200 | ✅ |
 | API-25 | OpenAPI document is served and lists every endpoint used by the frontend | Present | ✅ |
+| API-25b | `/docs` loads one exact Swagger UI release with SRI hashes, under a CSP allowing only those assets and the inline init script (by hash) | as stated | ✅ |
 
 ## 3. Database constraint tests (DB): raw SQL that bypasses the app. PLAT-6.
 
@@ -124,7 +122,9 @@ These prove every Team page and Meeting page requirement at the API level, not o
 | API-40 | Rocks payloads with sorted milestones; empty at 2027-Q1 | RK-1, RULE-4/5, INT-12 | ✅ |
 | API-41 | Team page values equal the oracle at 6 other pinned instants, for every team | SC-1, TD-1/2, RK-1, IS-1, INT-4 | ✅ |
 | API-42 | `created_at` follows `advance_clock`; oldest-first follows | INT-2, INT-4, RULE-6 | ✅ |
+| IS-4b | Priority on a solved Issue | 409, priority unchanged; an open Issue 200 | ✅ |
 | API-43 | Full meeting lifecycle through REST, ending in a summary computed from what happened; post-end actions → 409 | MT-1..4, MT-8..10, INT-1, INT-3, RULE-7 | ✅ |
+| API-43b | `GET /api/agenda` | the MeetingState agenda; anonymous 401 | ✅ |
 | API-44 | Timer fields per section move with the clock; limits 300/3600/600; `over_time` flips; no auto-advance | MT-1, MT-5, INT-4 | ✅ |
 | API-45 | Join: idempotent, Observer and Admin allowed, other team 404, ended 409 | MT-3, AUTH-3 | ✅ |
 | API-46 | Seeded mt1/mt2 as `MeetingState` | MT-9, INT-1, INT-3, RULE-7 | ✅ |
@@ -147,6 +147,7 @@ These prove every Team page and Meeting page requirement at the API level, not o
 | API-50b | Every `invalidate` and `meeting` message is sent after commit (a GET on receipt sees the change) | MT-6 | ✅ |
 | PLAT-1a | `docker-compose.yml`: every `APP_ENV` is exactly `production`; a `seed` service runs `--anchor-clock` and `api` waits for it | PLAT-1, INT-4 | ✅ |
 | API-11d | Same-site cross-origin writes: `Origin` not in `allowed_origins`, or `Sec-Fetch-Site` other than same-origin/none, → 403 before routing (bodiless `DELETE /api/session` keeps the session); allowed origin works (INT-14) | AUTH-5 (CSRF) | ✅ |
+| API-11e | An IntegrityError (constraint or role trigger) that the API checks missed | 409 `conflict` envelope; constraint name only in the log | ✅ |
 | API-01b (pattern) | `tests/api/test_check_order.py`: an outsider's invalid body to another team's write gets 404, not 422; the documented body-parsing pattern keeps 401 → 404 → 403 → 422 → 409 | INT-8 | ✅ |
 
 ### 2c. Sub-cases
@@ -177,6 +178,7 @@ Sub-cases (`RT-04b`, `DB-07c`, …) sharpen a parent case. Each is named after i
   - DB-09e: `--anchor-clock` re-anchors without touching data.
   - DB-20/20b: every listed column is NOT NULL (62 columns), and the nullable ones accept NULL.
   - DB-21: Alembic upgrade, downgrade and upgrade again, plus `alembic check` with no drift.
+  - DB-21b: migration 0003 turns the seeded meetings' windows into links exactly as the old read-time rule did (same team, closed interval, ended meetings only; recorded and existing links untouched), and drops `links_recorded`.
   - DB-22: role invariants (migration 0002): a non-attendee's rating, an Observer's rating, an Observer facilitator, an Observer owner (Issue, To-Do, Rock, Measurable), a Team Member owning in a team they're not in, and reassigning an owner to an Observer are refused; each paired with an accepted control (an Admin owns in any team).
 - **REP-01e:** the report reads the live database, not `seed.json`.
 - **E2E:** 12b (over-long title refused visibly), 14b (concurrent solve conflict shown, first note kept), 25b (same-section sync on the meeting page), 26b (Conclude stays live).

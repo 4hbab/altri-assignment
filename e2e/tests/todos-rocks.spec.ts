@@ -144,10 +144,15 @@ test('E2E-34 open To-Dos come first; undoing a completion from a closed week ask
   await gotoTeam(page, 'team_lead');
   const rows = page.getByTestId('todos-list').getByTestId(/^todo-row-/);
 
-  // Every open To-Do (t12 and t31 overdue, t30 due today, t32) is listed before any done one.
-  const ids = await rows.evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')?.slice(9)));
+  // Every open To-Do (t12 and t31 overdue, t30 due today, t32) is listed before any done one. Read the
+  // order as one snapshot, retried until the list has loaded (like expectRowOrder).
   const open = ['t12', 't30', 't31', 't32'];
-  expect(ids.slice(0, open.length).sort()).toEqual(open);
+  await expect
+    .poll(async () => {
+      const ids = await rows.evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')?.slice(9)));
+      return ids.length > open.length ? ids.slice(0, open.length).sort() : null;
+    })
+    .toEqual(open);
 
   // t23 "Update cash forecast": due Nov 5, done on time, counted in the closed week of Nov 2 (90%).
   const widget = page.getByTestId('todo-completion');

@@ -16,7 +16,7 @@ import secrets
 from datetime import datetime
 
 from fastapi import APIRouter, Request, Response
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 
 from .. import clock
 from ..config import Settings
@@ -68,6 +68,9 @@ def sign_in(request: Request, response: Response, db: DB, raw: RawBody) -> UserO
     user = db.get(User, body.user_id)
     if user is None:
         raise validation_error("user_id", "Unknown user")
+    # One sign-in per user at a time, so concurrent sign-ins can't each prune against their own snapshot
+    # and leave more than MAX_SESSIONS_PER_USER rows (transaction-scoped lock).
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext('l10-session:' || :u))"), {"u": user.id})
     now = clock.truncate_to_seconds(clock.now(db))
     previous = resolve_session(db, request.cookies.get(SESSION_COOKIE))
     if previous is not None:

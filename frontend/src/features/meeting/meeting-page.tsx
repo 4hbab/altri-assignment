@@ -99,7 +99,7 @@ function NoMeeting({ teamId, actions: { start } }: { teamId: string; actions: Me
 function StartMeetingCard({ canStart, starting, onStart }: { canStart: boolean; starting: boolean; onStart: () => void }) {
   const agenda = useAgenda();
   const sections = agenda.data
-    ?.map((a, i, all) => `${i === all.length - 1 ? "and " : ""}${a.title} (${a.minutes} min)`)
+    ?.map((a, i, all) => `${i > 0 && i === all.length - 1 ? "and " : ""}${a.title} (${a.minutes} min)`)
     .join(agenda.data.length > 2 ? ", " : " ");
   return (
     <div className="flex flex-col items-start gap-4 rounded-xl border bg-card p-8 shadow-sm">

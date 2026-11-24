@@ -47,3 +47,43 @@ def test_API_43b_agenda_matches_the_meeting_state_agenda(as_user: AsUser, anon) 
     started = casey.post("/api/teams/team_lead/meetings").json()
     assert started["agenda"] == agenda
     assert anon.get("/api/agenda").status_code == 401
+
+
+def test_API_10f_concurrent_sign_ins_respect_the_cap() -> None:
+    """Sign-ins of one user are serialized (advisory lock), so 30 at once still leave at most 20 rows."""
+    import threading
+
+    from .helpers import http_client, login, reset_stack
+
+    reset_stack()
+    barrier = threading.Barrier(30)
+
+    def sign_in() -> None:
+        with http_client() as c:
+            barrier.wait()
+            login(c, TM_LEAD)
+
+    threads = [threading.Thread(target=sign_in) for _ in range(30)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    with psycopg.connect(DATABASE_URL) as conn:
+        (count,) = conn.execute("SELECT count(*) FROM sessions WHERE user_id = %s", (TM_LEAD,)).fetchone()
+    assert count == 20
+
+
+def test_API_10e_an_open_socket_closes_once_its_session_expires(as_user: AsUser) -> None:
+    from .helpers import LEAD, ws_close_code, ws_connect, ws_drain
+
+    casey = as_user(TM_LEAD)
+    ws = ws_connect(LEAD, {"Cookie": f"l10_session={casey.cookies['l10_session']}"})
+    try:
+        ws_drain(ws, quiet=0.2)
+        ws.send('{"type":"ping"}')
+        assert any(m["type"] == "pong" for m in ws_drain(ws, quiet=0.3)), "control: a live session pongs"
+        set_clock("2026-12-11T15:00:01Z")  # 30 days and a second after sign-in
+        ws.send('{"type":"ping"}')
+        assert ws_close_code(ws) == 4401
+    finally:
+        ws.close()

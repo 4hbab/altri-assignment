@@ -14,7 +14,7 @@ from app.main import create_app
 pytestmark = pytest.mark.unit
 
 
-def test_integrity_error_becomes_a_409_conflict_envelope() -> None:
+def test_API_11e_integrity_error_becomes_a_409_conflict_envelope() -> None:
     app = create_app(Settings(app_env="production", database_url="postgresql://nobody@127.0.0.1:1/none_test"))
 
     @app.get("/__probe/integrity")

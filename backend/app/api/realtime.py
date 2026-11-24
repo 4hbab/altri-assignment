@@ -82,6 +82,14 @@ def _authorize(app: FastAPI, token: str | None, team_id: str) -> tuple[int | Non
         return None, Authorized(principal=principal, team_id=team[0])
 
 
+def _session_alive(app: FastAPI, token: str | None) -> bool:
+    """Whether the socket's session is still valid: not revoked, deleted or expired (AUTH-1). Checked on
+    every client ping, so a socket does not outlive its session's 30 days."""
+    factory: SessionFactory = app.state.session_factory
+    with factory() as db:
+        return resolve_session(db, token) is not None
+
+
 def _attach(app: FastAPI, conn: Connection) -> None:
     """Read the hello snapshot and register the socket under the team's ordering lock (app/broadcast.py),
     so no message read before the snapshot is delivered after it."""
@@ -123,7 +131,8 @@ async def team_socket(websocket: WebSocket, team_id: str) -> None:
     # Read on the loop BEFORE the session is read: a reset that lands during the handshake makes the
     # registration refuse this socket (app/broadcast.py, "Registration races").
     generation = broadcaster.generation
-    code, auth = await run_in_threadpool(_authorize, app, websocket.cookies.get(SESSION_COOKIE), team_id)
+    token = websocket.cookies.get(SESSION_COOKIE)
+    code, auth = await run_in_threadpool(_authorize, app, token, team_id)
     if code is not None or auth is None:
         await websocket.close(code or CLOSE_UNAUTHENTICATED)
         return
@@ -136,7 +145,13 @@ async def team_socket(websocket: WebSocket, team_id: str) -> None:
             message = await websocket.receive()
             if message["type"] == "websocket.disconnect":
                 break
-            conn.offer(PONG if _is_ping(message.get("text")) else UNSUPPORTED)
+            if not _is_ping(message.get("text")):
+                conn.offer(UNSUPPORTED)
+            elif await run_in_threadpool(_session_alive, app, token):
+                conn.offer(PONG)
+            else:  # expired (or revoked, deleted) since the handshake
+                await websocket.close(CLOSE_UNAUTHENTICATED)
+                break
     except Exception:  # noqa: BLE001 - a broken transport ends this socket only
         pass
     finally:

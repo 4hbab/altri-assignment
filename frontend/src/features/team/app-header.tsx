@@ -56,9 +56,9 @@ export function AppHeader({ me, teamId }: { me: Me; teamId: string }) {
         </div>
 
         <div className="ml-auto flex items-center gap-3">
-          <span className="hidden text-right text-sm leading-tight sm:block">
-            <span className="block font-medium">{me.name}</span>
-            <span className="block text-xs text-muted-foreground">{ROLE_LABELS[me.role]}</span>
+          <span className="min-w-0 text-right text-sm leading-tight">
+            <span className="block max-w-24 truncate font-medium sm:max-w-none">{me.name}</span>
+            <span className="block truncate text-xs text-muted-foreground">{ROLE_LABELS[me.role]}</span>
           </span>
           <Button variant="outline" size="sm" onClick={() => signOut.mutate()} disabled={signOut.isPending}>
             Sign out

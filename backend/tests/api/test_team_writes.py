@@ -91,8 +91,8 @@ def test_INT_1_no_active_meeting_links_nothing(as_user: AsUser, sql: psycopg.Con
     assert row == (None,)
 
 
-def test_IS_4_priority_of_a_solved_issue_is_refused(as_user: AsUser) -> None:
-    """IS-4: a solved Issue left the ordered list; its priority is history (409), unlike an open one."""
+def test_IS_4b_priority_of_a_solved_issue_is_refused(as_user: AsUser) -> None:
+    """IS-4b, INT-20: a solved Issue has left the ordered list, so its priority is history (409)."""
     casey = as_user(TM_LEAD)
     r = casey.patch("/api/teams/team_lead/issues/i6", json={"priority": 5})  # solved in the seed (mt2)
     assert r.status_code == 409 and r.json()["error"]["code"] == "conflict", r.text

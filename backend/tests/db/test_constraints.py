@@ -1206,3 +1206,62 @@ def test_DB_21_migrations_upgrade_downgrade_upgrade_and_no_drift(database_url, r
     finally:
         with psycopg.connect(database_url, autocommit=True) as admin:
             admin.execute(drop)
+
+
+@pytest.mark.timeout(600)
+def test_DB_21b_migration_0003_turns_seeded_windows_into_links(database_url, run_backend) -> None:
+    """INT-1: a database seeded before 0003 (meetings with links_recorded = false, unlinked rows) gets
+    exactly the links the old read-time window gave: same team, closed [started_at, ended_at], ended
+    meetings only; a meeting that already recorded links, and rows already linked, are left alone."""
+    base_name = conninfo_to_dict(database_url)["dbname"]
+    scratch = f"{base_name}_backfill"
+    scratch_url = _with_dbname(database_url, scratch)
+    drop = sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(scratch))
+    with psycopg.connect(database_url, autocommit=True) as admin:
+        admin.execute(drop)
+        admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(scratch)))
+    try:
+        for target in ("0002", "head"):
+            if target == "head":
+                with psycopg.connect(scratch_url, autocommit=True) as c:
+                    c.execute(
+                        """
+                        INSERT INTO companies VALUES ('co', 'Co', 'America/Chicago');
+                        INSERT INTO teams VALUES ('ta', 'co', 'A'), ('tb', 'co', 'B');
+                        INSERT INTO users (id, name, email, role)
+                          VALUES ('u', 'U', 'u@x.test', 'team_member');
+                        INSERT INTO memberships VALUES ('u', 'ta'), ('u', 'tb');
+                        INSERT INTO meetings (id, team_id, facilitator_id, started_at, ended_at, section,
+                                              section_started_at, links_recorded) VALUES
+                          ('mt_seed', 'ta', 'u', '2026-11-04 15:00Z', '2026-11-04 16:00Z', 'conclude',
+                           '2026-11-04 15:50Z', false),
+                          ('mt_app', 'tb', 'u', '2026-11-04 15:00Z', '2026-11-04 16:00Z', 'conclude',
+                           '2026-11-04 15:50Z', true),
+                          ('mt_open', 'ta', 'u', '2026-11-05 15:00Z', NULL, 'ids',
+                           '2026-11-05 15:05Z', false);
+                        INSERT INTO issues (id, team_id, title, owner_id, created_at, solved_at,
+                                            resolution_note) VALUES
+                          ('i_start', 'ta', 'x', 'u', '2026-11-01Z', '2026-11-04 15:00Z', 'n'),
+                          ('i_after', 'ta', 'x', 'u', '2026-11-01Z', '2026-11-04 16:00:01Z', 'n'),
+                          ('i_app', 'tb', 'x', 'u', '2026-11-01Z', '2026-11-04 15:30Z', 'n'),
+                          ('i_open_mt', 'ta', 'x', 'u', '2026-11-01Z', '2026-11-05 15:30Z', 'n');
+                        INSERT INTO todos (id, team_id, title, owner_id, due_date, created_at) VALUES
+                          ('t_end', 'ta', 'x', 'u', '2026-11-11', '2026-11-04 16:00Z'),
+                          ('t_before', 'ta', 'x', 'u', '2026-11-11', '2026-11-04 14:59:59Z'),
+                          ('t_other_team', 'tb', 'x', 'u', '2026-11-11', '2026-11-04 15:30Z');
+                        """
+                    )
+            proc = run_backend("alembic", "upgrade", target, database_url=scratch_url)
+            assert proc.returncode == 0, proc.stderr
+        with psycopg.connect(scratch_url, autocommit=True) as c:
+            issues = dict(c.execute("SELECT id, solved_in_meeting_id FROM issues").fetchall())
+            todos = dict(c.execute("SELECT id, created_in_meeting_id FROM todos").fetchall())
+            columns = {r[0] for r in c.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_name = 'meetings'"
+            )}
+        assert issues == {"i_start": "mt_seed", "i_after": None, "i_app": None, "i_open_mt": None}
+        assert todos == {"t_end": "mt_seed", "t_before": None, "t_other_team": None}
+        assert "links_recorded" not in columns
+    finally:
+        with psycopg.connect(database_url, autocommit=True) as admin:
+            admin.execute(drop)
