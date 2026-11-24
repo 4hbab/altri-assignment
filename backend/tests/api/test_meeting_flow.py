@@ -7,6 +7,7 @@ API-46  seeded mt1 / mt2 MeetingState; summaries after their week left the windo
         timer is stopped at ended_at .............................. MT-5, MT-9, INT-1, INT-3, INT-18, RULE-7
 API-47  summary lifecycle: active -> 409; next meeting allowed .... MT-2, MT-9, INT-1
 API-47c back-to-back meetings in the same second share nothing ... INT-1
+API-47e last-summary: the latest ended meeting's summary, as of now, team-scoped ... MT-9
 API-47d `end` racing a solve / Add To-Do returns what GET /summary returns
 """
 
@@ -502,3 +503,31 @@ def test_API_47d_end_racing_a_solve_returns_the_summary_that_get_returns(
     assert todo.status_code == 201, todo.text
     assert get_ok(casey, mt_path(LEAD, meeting_id, "/summary")) == ended.json()
     assert get_ok(dana, mt_path(LEAD, meeting_id, "/summary"))["issues_solved"] in ([], [issue_id])
+
+
+def test_API_47e_last_summary_is_the_latest_ended_meeting(as_user: AsUser) -> None:
+    """MT-9: the summary stays reachable after the meeting (a refresh, a late arrival)."""
+    casey, ellis, finley = as_user(TM_LEAD), as_user(OBS_LEAD), as_user(TM_SALES)
+    path = "/api/teams/team_lead/meetings/last-summary"
+    seeded = get_ok(casey, mt_path(LEAD, "mt2", "/summary"))
+    assert get_ok(casey, path) == {"summary": seeded}, "mt2 ended last in the seed"
+    assert get_ok(ellis, path) == {"summary": seeded}, "anyone who can read the team"
+    assert get_ok(finley, "/api/teams/team_sales/meetings/last-summary") == {"summary": None}
+    assert_error(finley.get(path), 404, "not_found")  # another team's: same as missing
+
+    advance_clock(60)
+    live = start_meeting(casey)["id"]
+    assert get_ok(casey, path) == {"summary": seeded}, "an active meeting has no summary yet"
+    ended = end(casey, live)
+    assert get_ok(casey, path) == {"summary": ended}
+    assert get_ok(ellis, path)["summary"]["meeting_id"] == live
+
+
+def test_API_47e_last_summary_is_as_of_now(as_user: AsUser) -> None:
+    # 2026-11-04T16:00Z falls during mt2 (it ends at 16:20Z), so mt1 is the latest meeting that has ended.
+    reset_stack("2026-11-04T16:00:00Z")
+    casey = as_user(TM_LEAD)
+    last = get_ok(casey, "/api/teams/team_lead/meetings/last-summary")["summary"]
+    assert last == get_ok(casey, mt_path(LEAD, "mt1", "/summary"))
+    set_clock("2026-11-04T16:20:00Z")  # mt2's ended_at: ended by now (<=)
+    assert get_ok(casey, "/api/teams/team_lead/meetings/last-summary")["summary"]["meeting_id"] == "mt2"

@@ -12,7 +12,7 @@ Open **http://localhost:3000** and pick a seeded user (e.g. *Casey Cho*, Team Me
 ```
 scripts/verify.sh --strict
 ```
-Unattended: it starts a separate test stack (`docker-compose.yml` + `docker-compose.test.yml`, `APP_ENV=test`, ports 8001/3001/5433), then runs: the rules oracle's self-test; backend lint, mypy and pytest (unit rules, DB constraints, rules report, black-box API and WebSocket tests); frontend lint, typecheck, Vitest and build; the rules report at 12 dates diffed against the oracle; and Playwright (38 specs, two or more browsers). Needs Docker, `uv` and Node 22 on the host; Playwright's Chromium is downloaded on the first run if missing. Without a Docker daemon, `scripts/native-stack.sh` runs the same stack natively (see its header).
+Unattended: it starts a separate test stack (`docker-compose.yml` + `docker-compose.test.yml`, `APP_ENV=test`, ports 8001/3001/5433), then runs: the rules oracle's self-test; backend lint, mypy and pytest (unit rules, DB constraints, rules report, black-box API and WebSocket tests); frontend lint, typecheck, Vitest and build; the rules report at 12 dates diffed against the oracle; and Playwright (40 specs, two or more browsers). Needs Docker, `uv` and Node 22 on the host; Playwright's Chromium is downloaded on the first run if missing. Without a Docker daemon, `scripts/native-stack.sh` runs the same stack natively (see its header).
 
 ## Rules report
 ```

@@ -31,6 +31,7 @@ REQUIRED_OPERATIONS = [
     ("PATCH", "/api/teams/{}/todos/{}"),
     ("GET", "/api/teams/{}/rocks"),
     ("GET", "/api/teams/{}/meetings/active"),
+    ("GET", "/api/teams/{}/meetings/last-summary"),
     ("POST", "/api/teams/{}/meetings"),
     ("POST", "/api/teams/{}/meetings/{}/join"),
     ("POST", "/api/teams/{}/meetings/{}/advance"),

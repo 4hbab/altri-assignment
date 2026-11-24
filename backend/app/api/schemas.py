@@ -414,3 +414,9 @@ class SummaryOut(BaseModel):
     issues: list[SummaryIssueOut]
     todos: list[SummaryTodoOut]
     attendees: list[UserRef]
+
+
+class LastSummaryOut(BaseModel):
+    """The summary of the team's most recently ended meeting, or null when none has ended yet."""
+
+    summary: SummaryOut | None

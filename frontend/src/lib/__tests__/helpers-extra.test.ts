@@ -3,7 +3,7 @@
  * Like FE-01..35 these run in the forks pool; FE-x7 changes process.env.TZ.
  */
 import { describe, expect, it } from "vitest";
-import { goalLabel, instantDateLabel, instantDateTimeLabel, numberLabel, ratingLabel } from "../format";
+import { addDays, goalLabel, instantDateLabel, instantDateTimeLabel, numberLabel, ratingLabel } from "../format";
 import { clockOffsetMs, formatMinutesSeconds, formatSectionTimer, sectionElapsedMs, sectionElapsedSeconds } from "../timer";
 
 describe("sectionElapsedMs", () => {
@@ -112,5 +112,17 @@ describe("instant labels (company time)", () => {
 
   it("rejects a zone-less timestamp", () => {
     expect(() => instantDateLabel("2026-11-11T15:00:00")).toThrow(RangeError);
+  });
+});
+
+describe("addDays (plain dates, no time zone)", () => {
+  it("moves across month, year and DST boundaries without shifting", () => {
+    expect(addDays("2026-11-02", 7)).toBe("2026-11-09");
+    expect(addDays("2026-10-26", 7)).toBe("2026-11-02"); // DST ends Nov 1 in Chicago
+    expect(addDays("2026-12-28", 7)).toBe("2027-01-04");
+    expect(addDays("2026-03-02", -1)).toBe("2026-03-01");
+  });
+  it("rejects a malformed date", () => {
+    expect(() => addDays("2026-02-30", 1)).toThrow(RangeError);
   });
 });

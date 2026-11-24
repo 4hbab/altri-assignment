@@ -218,6 +218,7 @@ Rock = {"id","title","owner":{"id","name"},"quarter","status": RockStatus,"progr
 | Method and path | Body | Response |
 |---|---|---|
 | `GET /api/teams/{t}/meetings/active` | | `{"meeting": MeetingState \| null}` |
+| `GET /api/teams/{t}/meetings/last-summary` | | `{"summary": Summary \| null}`: the team's meeting with the latest `ended_at <= now` (ties: highest id), so the summary stays reachable after a refresh |
 | `POST /api/teams/{t}/meetings` | | 201 `MeetingState`. The caller is facilitator and first attendee. If one is already active: 409 with `details: {"meeting_id"}`. Observer → 403. |
 | `POST /api/teams/{t}/meetings/{mt}/join` | | 200 `MeetingState`. Idempotent; Observers allowed. Ended meeting → 409. |
 | `POST /api/teams/{t}/meetings/{mt}/advance` | `{"from_section"}` | 200 `MeetingState`. Only the facilitator (else 403). `from_section` not a section name → 422; ≠ current → 409 (stale or replayed; API-23). From `conclude` → 409. |

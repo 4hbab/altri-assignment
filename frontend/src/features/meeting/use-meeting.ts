@@ -29,6 +29,22 @@ export function useMeetingSummary(teamId: Id, meetingId: Id | undefined) {
   });
 }
 
+/**
+ * The summary of the team's most recently ended meeting (or null), so it stays reachable after a
+ * refresh or by someone who arrives late. It also fills that meeting's summary cache entry.
+ */
+export function useLastSummary(teamId: Id) {
+  const queryClient = useQueryClient();
+  return useQuery({
+    queryKey: queryKeys.lastSummary(teamId),
+    queryFn: async () => {
+      const summary = await api.lastSummary(teamId);
+      if (summary) queryClient.setQueryData(queryKeys.summary(teamId, summary.meeting_id), summary);
+      return summary;
+    },
+  });
+}
+
 function conflictMeetingId(error: unknown): Id | null {
   if (!isApiError(error) || error.status !== 409) return null;
   const details = error.details as { meeting_id?: unknown } | null;

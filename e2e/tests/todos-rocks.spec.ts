@@ -1,5 +1,5 @@
 /**
- * C. Team page: To-Dos and Rocks. E2E-16..19 (docs/verification/e2e-spec-list.md).
+ * C. Team page: To-Dos and Rocks. E2E-16..19, E2E-34 (docs/verification/e2e-spec-list.md).
  * Today is Wed 2026-11-11 (Chicago); the last closed week is Nov 2.
  */
 import { expect, gotoTeam, loginAs, test } from '../fixtures';
@@ -137,4 +137,39 @@ test('E2E-19 Rocks are read-only with computed status and progress', async ({ pa
   for (let i = 0; i < (await buttons.count()); i++) {
     await expect(buttons.nth(i)).toHaveAccessibleName(/milestones/i);
   }
+});
+
+test('E2E-34 open To-Dos come first; undoing a completion from a closed week asks first', async ({ page }) => {
+  await loginAs(page, 'u2');
+  await gotoTeam(page, 'team_lead');
+  const rows = page.getByTestId('todos-list').getByTestId(/^todo-row-/);
+
+  // Every open To-Do (t12 and t31 overdue, t30 due today, t32) is listed before any done one.
+  const ids = await rows.evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')?.slice(9)));
+  const open = ['t12', 't30', 't31', 't32'];
+  expect(ids.slice(0, open.length).sort()).toEqual(open);
+
+  // t23 "Update cash forecast": due Nov 5, done on time, counted in the closed week of Nov 2 (90%).
+  const widget = page.getByTestId('todo-completion');
+  const done = page.getByRole('checkbox', { name: 'Done: Update cash forecast' });
+  await done.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('Undo a past completion?');
+  await dialog.getByRole('button', { name: 'Keep it done' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(done).toBeChecked();
+  await expect(widget).toContainText(/(^|[^\d])90%/);
+
+  await done.click();
+  await dialog.getByTestId('confirm-undo-todo').click();
+  await expect(done).not.toBeChecked();
+  await expect(widget).toContainText(/(^|[^\d])80%/);
+
+  // A current-week To-Do (t31, due Nov 10) toggles without a prompt.
+  const current = page.getByRole('checkbox', { name: 'Done: Send portal beta invites' });
+  await current.click();
+  await expect(current).toBeChecked();
+  await current.click();
+  await expect(current).not.toBeChecked();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
 });

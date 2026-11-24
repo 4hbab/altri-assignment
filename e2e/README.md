@@ -21,7 +21,7 @@ cd e2e
 npm ci                                    # @playwright/test is pinned to 1.63.0 (matches the preinstalled browsers)
 npx --no-install playwright test          # all specs except @artifact
 npx --no-install playwright test -g "E2E-22"
-npx --no-install playwright test --list   # 38 tests covering E2E-01..E2E-32 (+ 12b, 14b, 25b, 26b)
+npx --no-install playwright test --list   # 40 tests covering E2E-01..E2E-34 (+ 12b, 14b, 25b, 26b)
 npx --no-install tsc --noEmit             # type-check the specs
 ```
 

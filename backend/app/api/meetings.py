@@ -35,7 +35,14 @@ from ..queries import load_active_meeting_id, load_meeting_detail
 from . import meeting_views
 from .body import RawBody, json_body, parse_body
 from .deps import DB, TeamCtx, get_in_team, require_writer
-from .schemas import ActiveMeetingOut, MeetingStateOut, StrictBody, SummaryOut, error_responses
+from .schemas import (
+    ActiveMeetingOut,
+    LastSummaryOut,
+    MeetingStateOut,
+    StrictBody,
+    SummaryOut,
+    error_responses,
+)
 from .writes import new_id, publish_meeting, record_now
 
 router = APIRouter(prefix="/api/teams/{team_id}", tags=["meetings"])
@@ -82,6 +89,24 @@ def _summary(db: DB, team_id: str, meeting_id: str) -> SummaryOut:
 def active_meeting(ctx: TeamCtx, db: DB) -> ActiveMeetingOut:
     """`{"meeting": MeetingState}` while the team has an active meeting, else `{"meeting": null}`."""
     return ActiveMeetingOut(meeting=meeting_views.active_meeting(db, ctx.team_id, clock.now(db)))
+
+
+@router.get(
+    "/meetings/last-summary",
+    summary="The summary of the team's most recently ended meeting",
+    responses=error_responses(401, 404),
+)
+def last_summary(ctx: TeamCtx, db: DB) -> LastSummaryOut:
+    """MT-9: what attendees saw at the end, still reachable after a refresh or by a late arrival.
+    `{"summary": Summary}` for the meeting that ended last (by now), else `{"summary": null}`."""
+    now = clock.now(db)
+    meeting_id = db.execute(
+        select(Meeting.id)
+        .where(Meeting.team_id == ctx.team_id, Meeting.ended_at.is_not(None), Meeting.ended_at <= now)
+        .order_by(Meeting.ended_at.desc(), Meeting.id.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    return LastSummaryOut(summary=None if meeting_id is None else _summary(db, ctx.team_id, meeting_id))
 
 
 @router.post(

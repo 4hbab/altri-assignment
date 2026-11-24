@@ -217,6 +217,12 @@ export async function editScore(
   await expect(editor).toBeHidden();
 }
 
+/** The facilitator ends the meeting: End meeting, then confirm in the dialog (MT-4). */
+export async function endMeeting(page: Page): Promise<void> {
+  await page.getByTestId('end-meeting').click();
+  await page.getByRole('dialog').getByTestId('confirm-end-meeting').click();
+}
+
 export const issuesList = (page: Page): Locator => page.getByTestId('issues-list');
 export const issueRows = (page: Page): Locator => issuesList(page).getByTestId(/^issue-row-/);
 export const todosList = (page: Page): Locator => page.getByTestId('todos-list');

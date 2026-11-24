@@ -359,6 +359,7 @@ def team_snapshot(client: httpx.Client, team_id: str, extra_paths: tuple[str, ..
         f"{base}/todos",
         f"{base}/rocks",
         f"{base}/meetings/active",
+        f"{base}/meetings/last-summary",
         *extra_paths,
     )
     return {p: strip_volatile(get_ok(client, p)) for p in paths}
@@ -423,6 +424,7 @@ TEAM_ENDPOINTS: list[Endpoint] = [
     Endpoint("todo_done", "PATCH", T + "/todos/{td}", {"done": True}, write=True),
     Endpoint("rocks", "GET", T + "/rocks"),
     Endpoint("meeting_active", "GET", T + "/meetings/active"),
+    Endpoint("meeting_last_summary", "GET", T + "/meetings/last-summary"),
     Endpoint("meeting_start", "POST", T + "/meetings", write=True),
     Endpoint("meeting_join", "POST", T + "/meetings/{mt}/join", write=True),
     Endpoint(

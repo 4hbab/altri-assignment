@@ -36,6 +36,12 @@ export function parsePlainDate(value: string): { year: number; month: number; da
   return { year, month, day };
 }
 
+/** Calendar arithmetic on a plain "YYYY-MM-DD" date ("2026-11-02" + 7 -> "2026-11-09"). No time zones. */
+export function addDays(value: string, days: number): string {
+  const { year, month, day } = parsePlainDate(value);
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
+}
+
 /** "2026-11-02" -> "Nov 2". Also used for due dates ("Nov 18"). No time-zone shift. */
 export function weekLabel(weekStart: string): string {
   const { month, day } = parsePlainDate(weekStart);

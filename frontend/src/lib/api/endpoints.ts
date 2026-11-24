@@ -77,4 +77,6 @@ export const api = {
     (await apiRequest<MeetingState>("PUT", p`/api/teams/${t}/meetings/${mt}/rating`, { rating })).data,
   endMeeting: async (t: Id, mt: Id) => (await apiRequest<Summary>("POST", p`/api/teams/${t}/meetings/${mt}/end`)).data,
   summary: (t: Id, mt: Id) => get<Summary>(p`/api/teams/${t}/meetings/${mt}/summary`),
+  lastSummary: async (t: Id) =>
+    (await get<{ summary: Summary | null }>(p`/api/teams/${t}/meetings/last-summary`)).summary,
 };

@@ -10,10 +10,15 @@ import { cn } from "@/lib/utils";
 export function TodoRow({
   todo,
   canWrite,
+  confirmUndo = false,
+  onConfirmUndo,
   onToggle,
 }: {
   todo: Todo;
   canWrite: boolean;
+  /** Unchecking asks for confirmation (via `onConfirmUndo`) instead of saving straight away. */
+  confirmUndo?: boolean;
+  onConfirmUndo?: () => void;
   /** Save done/undo; `onSettled` runs when the request has finished either way. */
   onToggle: (done: boolean, onSettled: () => void) => void;
 }) {
@@ -29,6 +34,10 @@ export function TodoRow({
           checked={done}
           disabled={doneState.isPending}
           onCheckedChange={(value) => {
+            if (value !== true && confirmUndo && onConfirmUndo) {
+              onConfirmUndo();
+              return;
+            }
             doneState.begin(value === true);
             onToggle(value === true, doneState.settle);
           }}

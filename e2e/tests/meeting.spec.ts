@@ -1,5 +1,5 @@
 /**
- * D. Level 10 Meeting. E2E-20..32 (docs/verification/e2e-spec-list.md).
+ * D. Level 10 Meeting. E2E-20..33 (docs/verification/e2e-spec-list.md).
  *
  * Unless stated otherwise: facilitator F = u3 Casey Cho (context A), follower B = u2
  * Blake Brooks (context B), team Leadership. Every person has their own BrowserContext.
@@ -14,6 +14,7 @@ import {
   connectionStates,
   editScore,
   elapsedMs,
+  endMeeting,
   expect,
   expectLive,
   expectRowOrder,
@@ -178,7 +179,7 @@ test('E2E-22 facilitator advances the agenda; second browser follows', async ({ 
   });
 
   await test.step('facilitator ends; both browsers show the summary within 1.5 s', async () => {
-    await facilitator.getByTestId('end-meeting').click();
+    await endMeeting(facilitator);
     await expect(facilitator.getByTestId('meeting-summary')).toBeVisible({ timeout: SYNC });
     await expect(follower.getByTestId('meeting-summary')).toBeVisible({ timeout: SYNC });
   });
@@ -582,7 +583,7 @@ test('E2E-32 the summary at the end shows statuses, solved Issues, new To-Dos, a
   await rate(b, 10);
   await expect(f.getByTestId('meeting-rating')).toHaveText(averageText('9.0'), { timeout: SYNC });
 
-  await f.getByTestId('end-meeting').click();
+  await endMeeting(f);
 
   for (const p of [f, b]) {
     const summary = p.getByTestId('meeting-summary');
@@ -625,4 +626,41 @@ test('E2E-32 the summary at the end shows statuses, solved Issues, new To-Dos, a
   await b.getByRole('link', { name: 'Back to team' }).click();
   await expect(b).toHaveURL(/\/teams\/team_lead$/);
   await expect(b.getByRole('heading', { name: 'Scorecard', exact: true })).toBeVisible();
+});
+
+test('E2E-33 ending asks first; after a reload the last meeting\'s summary is still one click away', async ({
+  meetingPair,
+}) => {
+  const { facilitator: f, follower: b } = meetingPair;
+  await startMeeting(f);
+  await openMeeting(b);
+  await joinMeeting(b, 'u2');
+
+  await test.step('End meeting opens a confirmation; "Keep going" leaves the meeting running', async () => {
+    await f.getByTestId('end-meeting').click();
+    const dialog = f.getByRole('dialog');
+    await expect(dialog).toContainText('End the meeting?');
+    await dialog.getByRole('button', { name: 'Keep going' }).click();
+    await expect(dialog).toBeHidden();
+    await expectSection(f, 'scorecard');
+    await expect(b.getByTestId('meeting-summary')).toHaveCount(0);
+  });
+
+  await test.step('confirming ends it for everyone', async () => {
+    await endMeeting(f);
+    await expect(f.getByTestId('meeting-summary')).toBeVisible({ timeout: SYNC });
+    await expect(b.getByTestId('meeting-summary')).toBeVisible({ timeout: SYNC });
+  });
+
+  await test.step('after a reload, "Last meeting" opens the same summary', async () => {
+    await b.reload();
+    await expect(b.getByTestId('start-meeting')).toBeVisible();
+    await expect(b.getByTestId('meeting-summary')).toHaveCount(0); // collapsed until asked for
+    await b.getByTestId('toggle-last-summary').click();
+    const summary = b.getByTestId('meeting-summary');
+    await expect(summary).toBeVisible();
+    await expect(summary.getByTestId('summary-scorecard-week')).toContainText('Nov 2');
+    await expect(summary.getByTestId(/^summary-attendee-/)).toHaveCount(2);
+    await expect(summary.getByTestId('summary-rating')).toHaveText('No ratings');
+  });
 });

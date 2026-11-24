@@ -8,7 +8,7 @@ How we know the build is correct, and how the agents prove it before claiming "d
 |---|---|---|
 | Requirements | `docs/requirements.md` | IDs for every requirement (PLAT, AUTH, SC, IS, TD, RK, MT, RULE, REP, TEST, DOC) and interpretation (INT). |
 | Test plan | `docs/verification/test-plan.md` | Rule (RT), API (API), DB-constraint (DB) and report (REP) cases with seed-derived expectations, plus requirement → test traceability. |
-| E2E spec list | `docs/verification/e2e-spec-list.md` | Playwright specs E2E-01..32 (+E2E-99), the harness rules and the `data-testid` contract. |
+| E2E spec list | `docs/verification/e2e-spec-list.md` | Playwright specs E2E-01..34 (+E2E-99), the harness rules and the `data-testid` contract. |
 | Oracle | `tests/oracle/expected_report.py` | An **independent** re-implementation of the 2.6 rules that reads `seed.json` directly. It is the reference the app's rules report is diffed against, at any `APP_NOW`. |
 | Oracle self-test | `tests/oracle/test_oracle.py` | Pins the hand-verified answers and seed traps. Mutation-checked: it fails on a fixed UTC-6 or UTC-5 offset, UTC dates, banker's rounding, "due today" counted as overdue, an inclusive-by-a-day week end, a strict `at_most` boundary, and ignoring as-of-now. |
 | Independent cross-check | (not committed) | A blind agent re-derived the report from the brief and seed alone, without seeing the oracle. It matched at all 10 report dates in as-of mode; the only disagreement was the as-of vs as-is reading at one earlier date (INT-13). |

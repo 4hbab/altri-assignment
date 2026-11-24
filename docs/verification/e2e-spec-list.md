@@ -5,7 +5,7 @@ This is the full list of end-to-end specs, written so each one can be implemente
 - Test titles must start with the spec ID (e.g. `test('E2E-22 facilitator advances, follower follows', …)`).
 - Requirement IDs refer to [`../requirements.md`](../requirements.md).
 
-**Status:** all E2E-01..32 (incl. 12b, 14b, 25b, 26b) ✅ passing in `scripts/verify.sh --strict` (38 specs); E2E-99 ✅ fails by design, trace committed in `docs/verification/artifacts/`.
+**Status:** all E2E-01..34 (incl. 12b, 14b, 25b, 26b) ✅ passing in `scripts/verify.sh --strict` (40 specs); E2E-99 ✅ fails by design, trace committed in `docs/verification/artifacts/`.
 
 **Priorities:**
 - **P0**: required by the brief. The brief requires exactly one spec: **E2E-22**.
@@ -40,7 +40,7 @@ This is the full list of end-to-end specs, written so each one can be implemente
 | `section-timer` | Timer text, `mm:ss`. Over time shows `+mm:ss` and `data-over-time="true"`. Also carries `data-elapsed-ms` (server-derived elapsed at last render) so specs can compare timers numerically. |
 | `connection-status` | Real-time connection indicator on the team page and the meeting page: `data-state="connected|reconnecting|disconnected"` |
 | `attendee-{userId}` | Attendee chip |
-| `advance-section`, `end-meeting`, `start-meeting`, `join-meeting` | Meeting controls |
+| `advance-section`, `end-meeting`, `confirm-end-meeting`, `start-meeting`, `join-meeting`, `toggle-last-summary` | Meeting controls (End opens a confirmation dialog) |
 | `measurable-goal-{id}` | Goal text: "≥ 10", "≤ 3", "2–4", "= 1" |
 | `overdue-badge` | "Overdue" marker in a To-Do row |
 | `milestone-{id}` | Milestone row under an expanded Rock |
@@ -168,6 +168,11 @@ This is the full list of end-to-end specs, written so each one can be implemente
 - Expanding r2 lists 8 Milestones. "Shortlist of 5" is due Nov 10 and shown not done.
 - No edit controls exist on Rocks or Milestones.
 
+**E2E-34 · Open To-Dos first; undoing a past completion asks first** · P1 · TD-1, TD-3, RULE-2
+- As u2 on Leadership. The open To-Dos (t12, t30, t31, t32) are listed before every done one.
+- Unchecking t23 (due Nov 5, done on time, week of Nov 2 is closed) opens "Undo a past completion?". "Keep it done" leaves it done and the rate at 90%; "Undo" clears it and the rate drops to 80%.
+- t31 (due Nov 10, current week) toggles without a prompt.
+
 ## D. Level 10 Meeting
 
 Unless stated otherwise:
@@ -245,6 +250,11 @@ Unless stated otherwise:
   - attendees = [u2, u3];
   - rating **9.0**.
 - Expect: B can no longer change the rating, and the page offers a way back to the team page.
+
+**E2E-33 · End asks first; the last summary survives a reload** · P1 · MT-4, MT-9
+- F clicks `end-meeting`: a dialog asks "End the meeting?". "Keep going" closes it and the meeting stays in Scorecard; B sees no summary.
+- F confirms (`confirm-end-meeting`): both browsers show `meeting-summary` within 1.5 s.
+- B reloads: "No meeting in progress" with a collapsed "Last meeting"; `toggle-last-summary` opens the same summary (week Nov 2, 2 attendees, no ratings).
 
 ## E. Failure artifact
 

@@ -15,6 +15,7 @@ export const queryKeys = {
   rocks: (t: Id) => ["team", t, "rocks"] as const,
   activeMeeting: (t: Id) => ["team", t, "meeting", "active"] as const,
   summary: (t: Id, mt: Id) => ["team", t, "meeting", mt, "summary"] as const,
+  lastSummary: (t: Id) => ["team", t, "meeting", "last-summary"] as const,
 };
 
 export const INVALIDATABLE: readonly InvalidatableResource[] = ["scorecard", "issues", "todos", "rocks"];
