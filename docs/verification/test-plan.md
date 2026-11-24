@@ -179,6 +179,7 @@ Sub-cases (`RT-04b`, `DB-07c`, …) sharpen a parent case. Each is named after i
   - REP-01c: the CLI defaults to the seed's now.
   - REP-01d: `--reseed` reports on a freshly seeded database even when the database is dirty.
   - REP-01f: `--reseed` leaves the database unchanged (dirty rows and the clock anchor survive).
+  - REP-01g: `--reseed` waits out a lock held longer than its lock timeout (a running API's request) and still prints the fresh-seed report.
   - REP-03b: week keys are ascending.
 
 ### 2d. Frontend unit cases (FE): Vitest, `frontend/src/lib/__tests__/`

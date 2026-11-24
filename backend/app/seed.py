@@ -42,6 +42,12 @@ _CONCLUDE_OFFSET = timedelta(minutes=sum(minutes for _, _, minutes in AGENDA[: S
 
 Rows = dict[str, list[dict[str, Any]]]  # table name -> rows
 
+# A reset (TRUNCATE) next to a running API: wait at most RESET_LOCK_TIMEOUT for each table lock, and retry
+# a lock timeout or a deadlock with an in-flight request instead of failing (test reset, report --reseed).
+RESET_ATTEMPTS = 6
+RESET_LOCK_TIMEOUT = "3s"
+RETRYABLE_SQLSTATES = frozenset({"40P01", "55P03", "40001"})  # deadlock, lock_not_available, serialization
+
 
 def seed_path() -> Path:
     """SEED_PATH, else the repo root (backend/app/seed.py -> ../../seed.json), else next to the backend

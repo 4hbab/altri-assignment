@@ -48,8 +48,8 @@ export function TodosSection() {
       key={todo.id}
       todo={todo}
       canWrite={canWrite}
-      // Undoing a To-Do from a closed week rewrites that week's completion: marking it done again
-      // later stamps the new time, so it counts as done late. Ask first.
+      // Undoing a To-Do of a closed week can lower that week's completion for good: marking it done
+      // again later stamps the new time, which counts as late. Ask first.
       confirmUndo={todo.done_at !== null && currentWeek !== null && todo.due_date < currentWeek}
       onConfirmUndo={() => setUndoTarget(todo)}
       onToggle={(value, onSettled) => save(todo.id, value, onSettled)}
@@ -113,8 +113,9 @@ function UndoPastCompletionDialog({
             <DialogTitle>Undo a past completion?</DialogTitle>
             <DialogDescription>
               &ldquo;{todo.title}&rdquo; was due {weekLabel(todo.due_date)}
-              {todo.done_at && <> and done {instantDateLabel(todo.done_at)}</>}. Its week is closed, so if you
-              mark it done again later it will count as done late and lower that week&apos;s completion rate.
+              {todo.done_at && <> and done {instantDateLabel(todo.done_at)}</>}, in a week that is closed. If it
+              was done on time, undoing it lowers that week&apos;s completion rate, and marking it done again
+              later counts as late.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

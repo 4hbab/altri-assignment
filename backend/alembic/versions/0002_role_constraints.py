@@ -57,7 +57,7 @@ def upgrade() -> None:
     op.execute(
         """
         CREATE FUNCTION l10_may_not_write(p_user text, p_team text) RETURNS boolean
-        LANGUAGE sql STABLE AS $$
+        LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
             SELECT EXISTS (SELECT 1 FROM users u WHERE u.id = p_user)
                AND EXISTS (SELECT 1 FROM teams t WHERE t.id = p_team)
                AND NOT EXISTS (
@@ -75,7 +75,8 @@ def upgrade() -> None:
         function = f"{trigger}_fn"
         op.execute(
             f"""
-            CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $$
+            CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql
+            SET search_path = public, pg_temp AS $$
             BEGIN
                 IF l10_may_not_write(NEW.{column}, {team_expr}) THEN
                     RAISE EXCEPTION '{table}.{column} % may not write in this team (only an Admin, or a '

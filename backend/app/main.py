@@ -10,6 +10,7 @@ only when `settings.app_env == "test"`.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
@@ -17,6 +18,7 @@ from typing import Annotated
 from fastapi import Depends, FastAPI
 from pydantic import BaseModel
 from sqlalchemy import Engine, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from . import clock
@@ -52,12 +54,23 @@ def register_public_routes(app: FastAPI) -> None:
         return ClockOut(now=clock.format_ts_ms(clock.now(db)))
 
 
+logger = logging.getLogger(__name__)
+
+
 def check_company_time_zone(engine: Engine) -> None:
     """INT-19: the week, day and quarter rules run in one constant zone, COMPANY_TZ (app/domain/time.py),
     because the product has one company. Refuse to serve a database whose company is stored in another
-    zone instead of silently computing its weeks in the wrong one."""
-    with engine.connect() as conn:
-        zones = set(conn.execute(select(Company.timezone)).scalars())
+    zone instead of silently computing its weeks in the wrong one.
+
+    An unreachable database is not this check's failure: the API still starts, so /api/health answers
+    while the database comes up (every other route needs it anyway). The seed refuses another zone too,
+    so data loaded by `python -m app.seed` is always checked."""
+    try:
+        with engine.connect() as conn:
+            zones = set(conn.execute(select(Company.timezone)).scalars())
+    except OperationalError as exc:
+        logger.warning("company time zone not checked: database unreachable at startup (%s)", exc.orig)
+        return
     other = sorted(zones - {COMPANY_TZ.key})
     if other:
         raise RuntimeError(

@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+import time
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -272,6 +273,31 @@ def test_REP_01f_cli_reseed_leaves_the_database_unchanged(run_cli, oracle, asser
             assert conn.execute("SELECT * FROM app_clock").fetchall() == clock_before
     finally:
         run_cli("app.seed", "--reset")
+
+
+def test_REP_01g_cli_reseed_waits_out_a_lock_held_by_a_running_api(
+    run_cli, oracle, assert_same, database_url
+) -> None:
+    # A request of a running API holds a lock longer than one lock_timeout: the reseed times out, retries
+    # and still prints the fresh-seed report once the lock is released.
+    import threading
+
+    locked = threading.Event()
+
+    def hold_lock() -> None:
+        with psycopg.connect(database_url) as conn:
+            conn.execute("LOCK TABLE issues IN ACCESS SHARE MODE")
+            locked.set()
+            time.sleep(4)  # > RESET_LOCK_TIMEOUT (3 s)
+
+    holder = threading.Thread(target=hold_lock)
+    holder.start()
+    try:
+        assert locked.wait(10)
+        out = run_cli("app.rules_report", "--reseed", app_now=SEED_NOW).stdout
+        assert_same(oracle(SEED_NOW), json.loads(out))
+    finally:
+        holder.join()
 
 
 def test_REP_01e_report_reads_the_live_database_not_seed_json(

@@ -137,11 +137,17 @@ function LastMeeting({ teamId }: { teamId: string }) {
             Ended {instantDateTimeLabel(s.ended_at)} · Rating {s.rating === null ? "none" : ratingLabel(s.rating)}
           </p>
         </div>
-        <Button variant="outline" data-testid="toggle-last-summary" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Button
+          variant="outline"
+          data-testid="toggle-last-summary"
+          aria-expanded={open}
+          aria-controls="last-meeting-summary"
+          onClick={() => setOpen(!open)}
+        >
           {open ? "Hide summary" : "View summary"}
         </Button>
       </div>
-      {open && <MeetingSummary teamId={teamId} meetingId={s.meeting_id} />}
+      <div id="last-meeting-summary">{open && <MeetingSummary teamId={teamId} meetingId={s.meeting_id} />}</div>
     </section>
   );
 }

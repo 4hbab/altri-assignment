@@ -26,12 +26,14 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from collections import defaultdict
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from sqlalchemy import Connection
+from sqlalchemy import Connection, Engine, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from . import seed as seed_module
@@ -76,25 +78,41 @@ def build_report(now: datetime, settings: Settings | None = None) -> JSONDict:
 def build_report_on_fresh_seed(now: datetime, settings: Settings, seed: dict[str, Any]) -> JSONDict:
     """The report for `now` on a freshly seeded database, without changing the database.
 
-    Truncates, reloads the seed and builds the report in one transaction, then rolls it back. Other
-    sessions keep seeing the old rows (and block on the TRUNCATE's lock for the second this takes).
+    Truncates, reloads the seed and builds the report in one transaction, then rolls it back, so nothing
+    persists. While it runs (about a second) the TRUNCATE's locks make a running API's requests wait; a
+    lock timeout or a deadlock with an in-flight request is retried, like the test reset.
     """
     require_aware(now, "now")
     engine = make_engine(settings)
     try:
-        with engine.connect() as conn:
-            transaction = conn.begin()
+        for attempt in range(1, seed_module.RESET_ATTEMPTS + 1):
             try:
-                # The Session runs in a savepoint of the connection's transaction and never commits; the
-                # report is read inside it, before closing the Session discards the savepoint.
-                with Session(bind=conn, join_transaction_mode="create_savepoint") as session:
-                    seed_module.reset(session, seed, settings.app_now)
-                    session.flush()
-                    return compute_report(session.connection(), now.astimezone(UTC))
-            finally:
-                transaction.rollback()
+                return _report_in_rolled_back_reseed(engine, now, settings, seed)
+            except DBAPIError as exc:
+                sqlstate = getattr(exc.orig, "sqlstate", None)
+                if sqlstate not in seed_module.RETRYABLE_SQLSTATES or attempt == seed_module.RESET_ATTEMPTS:
+                    raise
+                time.sleep(0.05 * attempt)
+        raise AssertionError("unreachable")
     finally:
         engine.dispose()
+
+
+def _report_in_rolled_back_reseed(
+    engine: Engine, now: datetime, settings: Settings, seed: dict[str, Any]
+) -> JSONDict:
+    with engine.connect() as conn:
+        transaction = conn.begin()
+        try:
+            conn.execute(text(f"SET LOCAL lock_timeout = '{seed_module.RESET_LOCK_TIMEOUT}'"))
+            # The Session runs in a savepoint of the connection's transaction and never commits; the
+            # report is read inside it, before closing the Session discards the savepoint.
+            with Session(bind=conn, join_transaction_mode="create_savepoint") as session:
+                seed_module.reset(session, seed, settings.app_now)
+                session.flush()
+                return compute_report(session.connection(), now.astimezone(UTC))
+        finally:
+            transaction.rollback()
 
 
 def compute_report(conn: Connection, now: datetime) -> JSONDict:
