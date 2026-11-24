@@ -26,6 +26,7 @@ from .api import register_routers
 from .broadcast import WebSocketBroadcaster
 from .config import Settings
 from .db import get_db, make_engine, make_session_factory
+from .docs_page import register_docs
 from .domain.time import COMPANY_TZ
 from .errors import NoStoreApiMiddleware, WriteGuardMiddleware, install_error_handlers
 from .models import Company
@@ -97,7 +98,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title="Level 10 Meeting API",
         version=API_VERSION,
         openapi_url="/openapi.json",
-        docs_url="/docs",
+        docs_url=None,  # app/docs_page.py: pinned Swagger UI with SRI and a CSP
         redoc_url=None,
         # No 307 to the trailing-slash variant: Starlette builds that absolute URL from the client's Host
         # header (security audit run-1 hardening). Unknown paths get the 404 envelope instead.
@@ -117,6 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # adds a lazy wrapper whose routes are not listed in app.routes, and API-24 inspects app.routes for
     # them. Feature routers (app/api) are included normally.
     register_public_routes(app)
+    register_docs(app)
     register_routers(app)
     if settings.is_test:
         from . import testing

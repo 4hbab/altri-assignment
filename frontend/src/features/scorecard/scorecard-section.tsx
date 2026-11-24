@@ -33,7 +33,7 @@ export function ScorecardSection({ highlightWeek }: { highlightWeek?: PlainDate 
     setEditing(null);
     const parsed = parseScoreInput(raw);
     if (!parsed.ok) {
-      setInputError("Enter a number, or leave the box empty to clear the score.");
+      setInputError("Enter a plain number such as 12 or 4.5 (no exponents or separators), or leave the box empty to clear the score.");
       return;
     }
     setInputError(null);

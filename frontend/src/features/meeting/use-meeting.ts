@@ -29,6 +29,11 @@ export function useMeetingSummary(teamId: Id, meetingId: Id | undefined) {
   });
 }
 
+/** The Level 10 agenda (sections and minutes) from the server, for screens without a running meeting. */
+export function useAgenda() {
+  return useQuery({ queryKey: queryKeys.agenda(), queryFn: api.agenda, staleTime: Infinity });
+}
+
 /**
  * The summary of the team's most recently ended meeting (or null), so it stays reachable after a
  * refresh or by someone who arrives late. It also fills that meeting's summary cache entry.

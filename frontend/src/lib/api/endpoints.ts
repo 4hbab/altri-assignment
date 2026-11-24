@@ -3,24 +3,7 @@
  * directly; hooks in `src/features/*` wrap these with TanStack Query.
  */
 import { apiPath as p, apiRequest } from "./client";
-import type {
-  Cell,
-  Id,
-  Issue,
-  IssueListStatus,
-  MeetingState,
-  Me,
-  PlainDate,
-  Rock,
-  Scorecard,
-  Section,
-  Summary,
-  TeamDetail,
-  TeamRef,
-  Todo,
-  TodoList,
-  UserSummary,
-} from "./types";
+import type { AgendaItem, Cell, Id, Issue, IssueListStatus, Me, MeetingState, PlainDate, Rock, Scorecard, Section, Summary, TeamDetail, TeamRef, Todo, TodoList, UserSummary } from "./types";
 
 const get = async <T>(path: string): Promise<T> => (await apiRequest<T>("GET", path)).data;
 
@@ -65,6 +48,7 @@ export const api = {
   rocks: (t: Id) => get<Rock[]>(p`/api/teams/${t}/rocks`),
 
   // Meetings
+  agenda: () => get<AgendaItem[]>("/api/agenda"),
   activeMeeting: async (t: Id) => (await get<{ meeting: MeetingState | null }>(p`/api/teams/${t}/meetings/active`)).meeting,
   meeting: (t: Id, mt: Id) => get<MeetingState>(p`/api/teams/${t}/meetings/${mt}`),
   startMeeting: async (t: Id) => (await apiRequest<MeetingState>("POST", p`/api/teams/${t}/meetings`)).data,

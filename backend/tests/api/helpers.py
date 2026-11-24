@@ -454,6 +454,7 @@ NOWHERE_SUB_IDS = {"m": "m_nope", "i": "i_nope", "td": "t_nope", "mt": "mt_nope"
 # Identity routes that need a session (contracts.md section 4, "Session and identity").
 SESSION_ENDPOINTS: list[Endpoint] = [
     Endpoint("me", "GET", "/api/me"),
+    Endpoint("agenda", "GET", "/api/agenda"),
     Endpoint("teams", "GET", "/api/teams"),
     Endpoint("sign_out", "DELETE", "/api/session"),
 ]

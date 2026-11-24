@@ -5,7 +5,7 @@ import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { usePendingValue } from "@/hooks/use-pending-value";
 import type { Issue } from "@/lib/api/types";
-import { instantDateLabel, instantDateTimeLabel, issueSourceLabel } from "@/lib/format";
+import { instantDateTimeLabel, issueSourceLabel } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 import { PrioritySelect } from "./priority-select";
@@ -73,9 +73,13 @@ export function IssueRow({
         <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
           <span>Owner: {issue.owner.name}</span>
           {solved && issue.solved_at ? (
-            <span>Solved {instantDateTimeLabel(issue.solved_at)}</span>
+            <span>
+              Solved <time dateTime={issue.solved_at}>{instantDateTimeLabel(issue.solved_at)}</time>
+            </span>
           ) : (
-            <span title={instantDateTimeLabel(issue.created_at)}>Opened {instantDateLabel(issue.created_at)}</span>
+            <span>
+              Opened <time dateTime={issue.created_at}>{instantDateTimeLabel(issue.created_at)}</time>
+            </span>
           )}
         </div>
         {solved && issue.resolution_note && (

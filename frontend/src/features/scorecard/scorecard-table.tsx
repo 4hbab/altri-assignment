@@ -1,5 +1,7 @@
 "use client";
 
+import { useLayoutEffect, useRef } from "react";
+
 import type { Measurable, PlainDate, Scorecard } from "@/lib/api/types";
 import { goalLabel, weekLabel } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -39,8 +41,17 @@ export function ScorecardTable({
 }) {
   const same = (a: CellKey | null, m: Measurable, week: PlainDate) => a?.measurableId === m.id && a.week === week;
 
+  // The weeks that matter (the last closed one and the current one) are the last two columns: when the
+  // grid is wider than its box, open it scrolled to the right end so they are visible without scrolling
+  // (the Measurable column is sticky). Again whenever the window moves to a new week.
+  const scroller = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el) el.scrollLeft = el.scrollWidth;
+  }, [scorecard.current_week]);
+
   return (
-    <div className="overflow-x-auto rounded-lg border">
+    <div ref={scroller} className="overflow-x-auto rounded-lg border">
       <table className="w-full border-collapse text-sm">
         <caption className="sr-only">
           Scorecard: weekly scores for the last 13 weeks, with each Measurable&apos;s owner, goal and unit

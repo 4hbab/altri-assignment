@@ -23,7 +23,7 @@ export function AppHeader({ me, teamId }: { me: Me; teamId: string }) {
 
   return (
     <header className="sticky top-0 z-40 border-b bg-background/95 backdrop-blur">
-      <div className="mx-auto flex h-14 max-w-7xl items-center gap-4 px-4 sm:px-6">
+      <div className="mx-auto flex h-14 max-w-7xl items-center gap-2 px-4 sm:gap-4 sm:px-6">
         <span className="flex items-center gap-2 font-semibold tracking-tight">
           <span aria-hidden="true" className="grid size-7 place-items-center rounded-md bg-primary text-xs font-bold text-primary-foreground">
             L10
@@ -31,8 +31,8 @@ export function AppHeader({ me, teamId }: { me: Me; teamId: string }) {
           <span className="hidden sm:inline">Level 10</span>
         </span>
 
-        <div className="flex items-center gap-2">
-          <label htmlFor="team-switcher" className="text-sm text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-2">
+          <label htmlFor="team-switcher" className="sr-only text-sm text-muted-foreground sm:not-sr-only">
             Team
           </label>
           <NativeSelect
@@ -40,7 +40,7 @@ export function AppHeader({ me, teamId }: { me: Me; teamId: string }) {
             data-testid="team-switcher"
             value={known ? teamId : ""}
             onChange={(e) => router.push(`/teams/${encodeURIComponent(e.target.value)}`)}
-            className="w-44"
+            className="w-36 sm:w-44"
           >
             {!known && (
               <option value="" disabled hidden aria-hidden="true">
@@ -56,7 +56,7 @@ export function AppHeader({ me, teamId }: { me: Me; teamId: string }) {
         </div>
 
         <div className="ml-auto flex items-center gap-3">
-          <span className="text-right text-sm leading-tight">
+          <span className="hidden text-right text-sm leading-tight sm:block">
             <span className="block font-medium">{me.name}</span>
             <span className="block text-xs text-muted-foreground">{ROLE_LABELS[me.role]}</span>
           </span>

@@ -71,6 +71,9 @@ export function TeamLayout({ teamId, children }: { teamId: string; children: Rea
     <div className="min-h-screen bg-muted/30">
       {me.data && <AppHeader me={me.data} teamId={teamId} />}
       {body}
+      <footer className="mx-auto max-w-7xl px-4 pb-8 text-xs text-muted-foreground sm:px-6">
+        Dates and times are in the company&apos;s time zone, Central Time (America/Chicago).
+      </footer>
     </div>
   );
 }

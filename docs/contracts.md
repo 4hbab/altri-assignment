@@ -141,12 +141,12 @@ Table and column names are fixed. Constraint names are free. **Every listed colu
 | `milestones` | `id` PK, `rock_id` FK, `title`, `due_date` date, `done` bool |
 | `issues` | `id` PK, `team_id` FK, `title` (non-blank), `owner_id` FK, `priority` int null **check 1..5**, `created_at` timestamptz, `solved_at` timestamptz null, `resolution_note` text null (**check: solved_at and non-blank note both null or both set**), `source_measurable_id` null, `source_week_start` date null (both or neither), `solved_in_meeting_id` null, **FK (team_id, solved_in_meeting_id) → meetings(team_id, id)**; UNIQUE(team_id, id); **FK (team_id, source_measurable_id) → measurables(team_id, id)**; **partial UNIQUE(source_measurable_id, source_week_start) WHERE solved_at IS NULL** |
 | `todos` | `id` PK, `team_id` FK, `title` non-blank, `owner_id` FK, `due_date` date, `done_at` timestamptz null, `created_at` timestamptz, `source_issue_id` null, `created_in_meeting_id` null, **FK (team_id, created_in_meeting_id) → meetings(team_id, id)**; **FK (team_id, source_issue_id) → issues(team_id, id)** |
-| `meetings` | `id` PK, `team_id` FK, `facilitator_id` FK, `started_at`, `ended_at` null, `section` ∈ {`scorecard`,`ids`,`conclude`}, `section_started_at`; check ended_at ≥ started_at; **partial UNIQUE(team_id) WHERE ended_at IS NULL**; UNIQUE(team_id, id). Extra column (not used by the DB-* tests): `links_recorded` boolean NOT NULL DEFAULT false, true for meetings the app starts (INT-1). |
+| `meetings` | `id` PK, `team_id` FK, `facilitator_id` FK, `started_at`, `ended_at` null, `section` ∈ {`scorecard`,`ids`,`conclude`}, `section_started_at`; check ended_at ≥ started_at; **partial UNIQUE(team_id) WHERE ended_at IS NULL**; UNIQUE(team_id, id). |
 | `meeting_attendees` | `meeting_id` FK, `user_id` FK, `joined_at`; PK(meeting_id, user_id) |
 | `meeting_ratings` | `meeting_id` FK, `user_id` FK, `rating` int **check 1..10**, `updated_at`; **PK(meeting_id, user_id)**; FK (meeting_id, user_id) → `meeting_attendees` (only attendees rate) |
 | *role triggers* | Migration 0002: `measurables`, `rocks`, `issues`, `todos` owners, the `meetings` facilitator and the `meeting_ratings` rater must be an Admin or a Team Member of the row's team, else `check_violation` (DB-22). A missing user or team is left to the FKs. |
 | `app_clock` | `id` PK check (id = 1), `base_instant` timestamptz, `wall_anchor` timestamptz (INT-4) |
-| `sessions` | `id` PK (random, at least 128 bits, stored hashed or as is), `user_id` FK, `created_at`, `revoked_at` timestamptz null. The `l10_session` cookie carries the session id; sign-out revokes it, so replaying the old cookie gives 401. |
+| `sessions` | `id` PK (random, at least 128 bits, stored hashed or as is), `user_id` FK, `created_at`, `revoked_at` timestamptz null. `seq` bigint identity (sign-in order). The `l10_session` cookie carries the session id; sign-out revokes it, so replaying the old cookie gives 401. A session expires 30 days after sign-in (application clock); sign-in keeps each user's newest 20 sessions and deletes older and expired ones (API-10e/f). |
 
 ## 4. REST API
 
@@ -160,6 +160,7 @@ All routes are under `/api` and need a session unless marked *public*. `{t}` is 
 | `GET /api/users` *public* (user switcher) | | `[{"id","name","role"}]` sorted by id |
 | `POST /api/session` *public* | `{"user_id"}` | 200 `{"id","name","role"}`, and sets an HttpOnly, SameSite=Lax cookie `l10_session`. Unknown user → 422, no cookie |
 | `DELETE /api/session` | | 204, cookie cleared |
+| `GET /api/agenda` | | `[{"section","title","minutes"}]`: the Level 10 agenda (the same list a MeetingState carries), for screens without a running meeting |
 | `GET /api/me` | | `{"id","name","role","teams":[{"id","name"}]}` (teams sorted by name) |
 | `GET /api/teams` | | `[{"id","name"}]` the caller can access, sorted by name (AUTH-2) |
 | `GET /api/teams/{t}` | | `{"id","name","members":[{"id","name","role"}],"owner_candidates":[{"id","name"}]}`. `members` is sorted by id; `owner_candidates` follows INT-6 and is sorted by name. |
@@ -185,7 +186,7 @@ Cell      = {"measurable_id","week_start": date, "value": number|null, "status":
 | `GET /api/teams/{t}/issues?status=unsolved` (default) | | `[Issue]` in **Issue order** (RULE-6) |
 | `GET /api/teams/{t}/issues?status=solved` | | `[Issue]`, most recently solved first (ties: id ascending) |
 | `POST /api/teams/{t}/issues` | `{"title", "priority"?: 1..5\|null}` | 201 `Issue`; the owner is the caller (any other field → 422) |
-| `PATCH /api/teams/{t}/issues/{i}` | `{"priority": 1..5\|null}` | 200 `Issue` |
+| `PATCH /api/teams/{t}/issues/{i}` | `{"priority": 1..5\|null}` | 200 `Issue`. A solved Issue → 409 (its priority is history). |
 | `POST /api/teams/{t}/issues/{i}/solve` | `{"note"}` (non-blank) | 200 `Issue`. Already solved → 409 |
 | `POST /api/teams/{t}/issues/{i}/todos` | `{"title", "owner_id"}` | 201 `Todo`: due = today + 7, `source_issue` = this Issue. Allowed on solved Issues. |
 
@@ -296,7 +297,7 @@ The header is a `banner` landmark and shows the signed-in user's name, `team-swi
 | Dates | Displayed as **"{Mon D}"** (e.g. due "Nov 18"); year and time of day are optional extras. |
 | Connection | `connection-status` is rendered on both the team page and the meeting page. |
 | Score cell editor | Activated by clicking anywhere in the cell except the Make it an Issue button. A textbox labelled **"Score for {Measurable name}, week of {Mon D}"**. Enter saves, Escape cancels. |
-| Make it an Issue | A button in or next to an off-track cell, testid `make-issue-{m}-{week}`, named **"Make it an Issue"** |
+| Make it an Issue | A button in or next to an off-track cell, testid `make-issue-{m}-{week}`, named **"Make it an Issue: {Measurable name}, week of {Mon D}"** (starts with "Make it an Issue") |
 | Create Issue | Textbox **"Issue title"**, select **"Priority"** (options "None", 1–5), button **"Add issue"**. Empty title shows **"Title is required"**. Inputs never truncate (no `maxlength` below the server limit); an over-long title shows a message containing **"200 characters"**. |
 | Issue priority | Per row, a select labelled **"Priority"** (options "None", 1–5) |
 | Solve | Row button **"Solve"** opens a dialog with textbox **"Resolution note"** and button **"Solve issue"**. An empty note shows **"A note is required"**. An open dialog stays open (with its text) even if a real-time update removes the row; submitting then shows the server's 409 message in `role="alert"` (E2E-14b). |

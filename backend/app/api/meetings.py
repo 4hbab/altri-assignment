@@ -12,8 +12,8 @@ Every invariant is held by the database, never by check-then-write:
 - one attendee row and one rating per (meeting, user): primary keys plus `ON CONFLICT` (API-16c/d);
 - join and rating hold the meeting row FOR SHARE and end takes it FOR UPDATE, so a join or rating cannot
   slip in after the end, and `ended_at` is read from the clock only once the lock is held: every record
-  linked to the meeting (writes.active_meeting_id) is then inside [started_at, ended_at]. A meeting started
-  here has `links_recorded = true`, so "during the meeting" is exactly its linked records (INT-1).
+  linked to the meeting (writes.active_meeting_id) is then inside [started_at, ended_at]. "During the
+  meeting" is exactly its linked records (INT-1; the seed stores links for the seeded meetings too).
 
 Every change commits, then broadcasts the new state as a `meeting` message (writes.publish_meeting).
 """
@@ -133,7 +133,6 @@ def start_meeting(request: Request, ctx: TeamCtx, db: DB) -> MeetingStateOut:
                 ended_at=None,
                 section=SECTIONS[0],
                 section_started_at=now,
-                links_recorded=True,  # INT-1: records solved / created in it store its id
             )
             .on_conflict_do_nothing(index_elements=[Meeting.team_id], index_where=Meeting.ended_at.is_(None))
             .returning(Meeting.id)

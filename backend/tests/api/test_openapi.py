@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import re
 
 import httpx
@@ -17,6 +19,7 @@ REQUIRED_OPERATIONS = [
     ("POST", "/api/session"),
     ("DELETE", "/api/session"),
     ("GET", "/api/me"),
+    ("GET", "/api/agenda"),
     ("GET", "/api/teams"),
     ("GET", "/api/teams/{}"),
     ("GET", "/api/teams/{}/scorecard"),
@@ -94,3 +97,20 @@ def test_API_25_interactive_docs_are_served(anon: httpx.Client) -> None:
     r = anon.get("/docs")
     assert r.status_code == 200
     assert "text/html" in r.headers.get("content-type", "")
+
+
+def test_API_25b_docs_assets_are_pinned_and_integrity_checked(anon: httpx.Client) -> None:
+    """The Swagger UI page loads one exact release with SRI hashes, under a CSP that allows only them."""
+    r = anon.get("/docs")
+    html, csp = r.text, r.headers.get("content-security-policy", "")
+    pinned = r'(?:src|href)="(https://[^"]+)" integrity="(sha384-[A-Za-z0-9+/=]+)" crossorigin'
+    assets = re.findall(pinned, html)
+    assert {url.rsplit("/", 1)[1] for url, _ in assets} == {"swagger-ui-bundle.js", "swagger-ui.css"}, html
+    for url, _ in assets:
+        assert re.search(r"swagger-ui-dist@\d+\.\d+\.\d+/", url), f"not an exact version: {url}"
+        assert url in csp
+    assert "default-src 'none'" in csp and "'unsafe-eval'" not in csp
+    inline = re.findall(r"<script>(.*?)</script>", html, re.S)
+    assert len(inline) == 1
+    digest = base64.b64encode(hashlib.sha256(inline[0].encode()).digest()).decode()
+    assert f"'sha256-{digest}'" in csp, "the inline init script is allowed by its hash, not unsafe-inline"

@@ -7,6 +7,7 @@ import type { Id, InvalidatableResource, IssueListStatus } from "./types";
 export const queryKeys = {
   users: () => ["users"] as const,
   me: () => ["me"] as const,
+  agenda: () => ["agenda"] as const,
   teamDetail: (t: Id) => ["team", t, "detail"] as const,
   resource: (t: Id, resource: InvalidatableResource) => ["team", t, resource] as const,
   scorecard: (t: Id) => ["team", t, "scorecard"] as const,

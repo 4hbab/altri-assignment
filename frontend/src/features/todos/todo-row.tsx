@@ -3,7 +3,7 @@
 import { Checkbox } from "@/components/ui/checkbox";
 import { usePendingValue } from "@/hooks/use-pending-value";
 import type { Todo } from "@/lib/api/types";
-import { instantDateLabel, weekLabel } from "@/lib/format";
+import { instantDateTimeLabel, weekLabel } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 /** One To-Do (testid `todo-row-{id}`): done checkbox, title, owner, due date, overdue flag, source Issue. */
@@ -49,7 +49,11 @@ export function TodoRow({
         <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
           <span>{todo.owner.name}</span>
           <span>Due {weekLabel(todo.due_date)}</span>
-          {todo.done_at && <span className="text-emerald-700">Done {instantDateLabel(todo.done_at)}</span>}
+          {todo.done_at && (
+            <span className="text-emerald-700">
+              Done <time dateTime={todo.done_at}>{instantDateTimeLabel(todo.done_at)}</time>
+            </span>
+          )}
           {todo.source_issue && <span className="truncate">From: {todo.source_issue.title}</span>}
         </div>
       </div>

@@ -72,7 +72,13 @@ def list_issues(
     ctx: TeamCtx,
     db: DB,
     status: Annotated[
-        str, Query(description="`unsolved` (default): Issue order (RULE-6). `solved`: most recently first.")
+        str,
+        Query(
+            description="`unsolved` (default): Issue order (RULE-6). `solved`: most recently first.",
+            # Documented as an enum; still parsed by the route (not FastAPI), so a bad value keeps the
+            # 404-before-422 check order and gets the error envelope (API-01b pattern).
+            json_schema_extra={"enum": list(ISSUE_STATUSES)},
+        ),
     ] = "unsolved",
 ) -> list[IssueOut]:
     """`unsolved`: priority 5 to 1, then no priority; oldest first; ties by id (RULE-6, INT-7).
@@ -117,23 +123,27 @@ def create_issue(request: Request, ctx: TeamCtx, db: DB, raw: RawBody) -> IssueO
     "/issues/{issue_id}",
     summary="Set or clear an Issue's priority",
     openapi_extra=json_body(PriorityIn),
-    responses=error_responses(401, 403, 404, 413, 415, 422),
+    responses=error_responses(401, 403, 404, 409, 413, 415, 422),
 )
 def set_priority(request: Request, ctx: TeamCtx, db: DB, raw: RawBody, issue_id: str) -> IssueOut:
-    """IS-4: `{"priority": 1..5 | null}`. The unsolved list reorders by RULE-6."""
+    """IS-4: `{"priority": 1..5 | null}` on an unsolved Issue; the unsolved list reorders by RULE-6. A solved
+    Issue has left the list, so its priority is history: 409 (a conditional update, so a solve racing this
+    change wins cleanly)."""
     issue = get_in_team(db, Issue, ctx.team_id, issue_id)
     require_writer(ctx)
     body = parse_body(PriorityIn, raw)
-    meeting = active_meeting_id(db, ctx.team_id)
-    db.execute(
+    changed = db.execute(
         update(Issue)
-        .where(Issue.team_id == ctx.team_id, Issue.id == issue.id)
+        .where(Issue.team_id == ctx.team_id, Issue.id == issue.id, Issue.solved_at.is_(None))
         .values(priority=body.priority)
+        .returning(Issue.id)
         .execution_options(synchronize_session=False)
-    )
+    ).scalar_one_or_none()
+    if changed is None:
+        db.rollback()
+        raise conflict("This Issue is solved; its priority can no longer change")
     db.commit()
-    affected = meeting if meeting is not None and issue.solved_in_meeting_id == meeting else None
-    publish(request, ctx.team_id, ["issues"], meeting_id=affected)
+    publish(request, ctx.team_id, ["issues"])
     return views.one_issue(db, ctx.team_id, issue.id, clock.now(db))
 
 

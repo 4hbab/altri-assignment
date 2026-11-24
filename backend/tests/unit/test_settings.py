@@ -24,16 +24,12 @@ def test_INT_4_app_now_is_a_utc_instant(monkeypatch: pytest.MonkeyPatch, raw: st
     assert now.utcoffset() is not None and now.utcoffset().total_seconds() == 0  # type: ignore[union-attr]
 
 
-def test_INT_14_default_allowed_origins_cover_compose_and_test_stacks(
+def test_INT_14_default_allowed_origins_are_the_compose_stack_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Fail closed: the test port (3001) is trusted only when ALLOWED_ORIGINS says so (test/native stacks).
     monkeypatch.delenv("ALLOWED_ORIGINS", raising=False)
-    assert set(Settings().allowed_origins) == {
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:3001",
-        "http://127.0.0.1:3001",
-    }
+    assert set(Settings().allowed_origins) == {"http://localhost:3000", "http://127.0.0.1:3000"}
 
 
 def test_INT_14_allowed_origins_from_the_environment_are_split_and_normalized(

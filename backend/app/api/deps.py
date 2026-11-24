@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Annotated
 
 from fastapi import Depends
@@ -36,6 +37,7 @@ from fastapi.security import APIKeyCookie
 from sqlalchemy import ColumnElement, exists, or_, select
 from sqlalchemy.orm import Session
 
+from .. import clock
 from ..db import get_db
 from ..errors import forbidden, not_found, unauthenticated
 from ..models import Issue, Measurable, Meeting, Membership, SessionRow, Team, Todo, User
@@ -43,6 +45,11 @@ from .schemas import ID_MAX
 
 SESSION_COOKIE = "l10_session"
 MAX_TOKEN_LENGTH = 256  # real tokens are 43 characters; anything far longer is not worth hashing
+# A session lasts at most this long from sign-in (on the application clock), then the cookie is 401.
+SESSION_TTL = timedelta(days=30)
+# Sign-in keeps at most this many sessions per user (newest first) and deletes the rest, so anonymous
+# sign-ins cannot grow the table without bound.
+MAX_SESSIONS_PER_USER = 20
 
 DB = Annotated[Session, Depends(get_db)]
 
@@ -77,7 +84,7 @@ class Principal:
 
 
 def resolve_session(db: Session, token: str | None) -> Principal | None:
-    """The signed-in user for a cookie token, or None (missing, unknown, tampered or revoked).
+    """The signed-in user for a cookie token, or None (missing, unknown, tampered, revoked or expired).
     Shared by the REST dependency and the WebSocket handshake."""
     if not token or len(token) > MAX_TOKEN_LENGTH or "\x00" in token:
         return None
@@ -85,7 +92,11 @@ def resolve_session(db: Session, token: str | None) -> Principal | None:
     row = db.execute(
         select(User.id, User.name, User.role)
         .join(SessionRow, SessionRow.user_id == User.id)
-        .where(SessionRow.id == session_id, SessionRow.revoked_at.is_(None))
+        .where(
+            SessionRow.id == session_id,
+            SessionRow.revoked_at.is_(None),
+            SessionRow.created_at > clock.now(db) - SESSION_TTL,
+        )
     ).one_or_none()
     if row is None:
         return None

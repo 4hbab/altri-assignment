@@ -29,14 +29,15 @@ import { Attendees } from "./attendees";
 import { ConcludePanel } from "./conclude-panel";
 import { MeetingSummary } from "./meeting-summary";
 import { SectionTimer } from "./section-timer";
-import { useActiveMeeting, useLastSummary, useMeetingActions } from "./use-meeting";
+import { useActiveMeeting, useAgenda, useLastSummary, useMeetingActions } from "./use-meeting";
 
 /** `/teams/[teamId]/meeting`: the live Level 10 Meeting (MT-1..10). The server owns its state. */
 export function MeetingPage() {
   const { teamId, team } = useTeamContext();
   const meeting = useActiveMeeting(teamId);
   const actions = useMeetingActions(teamId);
-  const failed = [actions.start, actions.join, actions.advance, actions.rate, actions.end].filter((m) => m.isError);
+  const { start, join, advance, rate, end } = actions;
+  const failed = [start, join, advance, rate, end].filter((m) => m.isError);
   const actionError = failed[0];
 
   // A refusal is about the state it was made in. Once the meeting moves on (another section, it
@@ -46,8 +47,8 @@ export function MeetingPage() {
   useEffect(() => {
     if (shownPhase.current === phase) return;
     shownPhase.current = phase;
-    for (const mutation of failed) mutation.reset();
-  });
+    for (const mutation of [start, join, advance, rate, end]) if (mutation.isError) mutation.reset();
+  }, [phase, start, join, advance, rate, end]);
 
   return (
     <main className="mx-auto flex max-w-7xl flex-col gap-5 px-4 py-6 sm:px-6">
@@ -96,12 +97,16 @@ function NoMeeting({ teamId, actions: { start } }: { teamId: string; actions: Me
 }
 
 function StartMeetingCard({ canStart, starting, onStart }: { canStart: boolean; starting: boolean; onStart: () => void }) {
+  const agenda = useAgenda();
+  const sections = agenda.data
+    ?.map((a, i, all) => `${i === all.length - 1 ? "and " : ""}${a.title} (${a.minutes} min)`)
+    .join(agenda.data.length > 2 ? ", " : " ");
   return (
     <div className="flex flex-col items-start gap-4 rounded-xl border bg-card p-8 shadow-sm">
       <div>
         <h2 className="text-lg font-semibold">No meeting in progress</h2>
         <p className="mt-1 max-w-prose text-sm text-muted-foreground">
-          The Level 10 Meeting runs Scorecard (5 min), IDS (60 min) and Conclude (10 min). Whoever starts it
+          The Level 10 Meeting runs {sections ?? "its agenda"}. Whoever starts it
           facilitates: only they can move to the next section or end it.
         </p>
       </div>

@@ -4,8 +4,8 @@
 - `rating_json`: a meeting rating (RULE-7) as a JSON number with one decimal.
 - `reviewed_week`: the Scorecard week a meeting reviews (INT-3).
 - `solved_during` / `created_during`: the Issues solved and To-Dos created during a meeting (INT-1): the
-  records linked to it by id, plus, for a meeting without recorded links (seeded), the unlinked records
-  timestamped within [started_at, ended_at].
+  records linked to it by id. The app stores the link when it solves or creates inside a running meeting,
+  and the seed stores it for the seeded meetings (from their [started_at, ended_at] windows).
 - `meeting_summary`: the report's per-meeting block (starter README "meetings").
 
 The inputs are the as-of-now rows from app/queries.py; nothing here touches the database or the clock.
@@ -43,46 +43,21 @@ def reviewed_week(started_at: datetime) -> date:
     return last_closed_week(started_at)
 
 
-class MeetingWindow(Protocol):
+class MeetingRef(Protocol):
     """What INT-1 needs of a meeting: MeetingRow (ended) or MeetingDetail (active or ended)."""
 
     @property
     def id(self) -> str: ...
-    @property
-    def started_at(self) -> datetime: ...
-    @property
-    def ended_at(self) -> datetime | None: ...
-    @property
-    def links_recorded(self) -> bool: ...
 
 
-def _within(ts: datetime | None, start: datetime, end: datetime | None) -> bool:
-    # Closed interval [start, end]; an active meeting (end None) is open-ended. The caller has already
-    # applied as-of-now, so nothing after `now` reaches here.
-    return ts is not None and start <= ts and (end is None or ts <= end)
+def solved_during(issues: Iterable[IssueRow], mt: MeetingRef) -> list[str]:
+    """INT-1: the team's Issues solved during meeting `mt` (linked to it). Sorted ids."""
+    return sorted(i.id for i in issues if i.solved_at is not None and i.solved_in_meeting_id == mt.id)
 
 
-def _during(link: str | None, ts: datetime | None, mt: MeetingWindow) -> bool:
-    """INT-1. A record linked to this meeting by id always counts. A meeting the app ran
-    (`links_recorded`) counts nothing else: a record in its window but linked to another meeting
-    (back-to-back meetings in one second) or to none (a write that lost the race with `end`) was not
-    part of it. A meeting without recorded links (the seeded ones) counts the unlinked records timestamped
-    within [started_at, ended_at]."""
-    if link is not None:
-        return link == mt.id
-    return not mt.links_recorded and _within(ts, mt.started_at, mt.ended_at)
-
-
-def solved_during(issues: Iterable[IssueRow], mt: MeetingWindow) -> list[str]:
-    """INT-1: the team's Issues solved during meeting `mt`. Sorted ids."""
-    return sorted(
-        i.id for i in issues if i.solved_at is not None and _during(i.solved_in_meeting_id, i.solved_at, mt)
-    )
-
-
-def created_during(todos: Iterable[TodoRow], mt: MeetingWindow) -> list[str]:
-    """INT-1: the team's To-Dos created during meeting `mt`. Sorted ids."""
-    return sorted(t.id for t in todos if _during(t.created_in_meeting_id, t.created_at, mt))
+def created_during(todos: Iterable[TodoRow], mt: MeetingRef) -> list[str]:
+    """INT-1: the team's To-Dos created during meeting `mt` (linked to it). Sorted ids."""
+    return sorted(t.id for t in todos if t.created_in_meeting_id == mt.id)
 
 
 def reviewed_statuses(

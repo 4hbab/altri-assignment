@@ -26,11 +26,11 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 DEFAULT_APP_NOW = datetime(2026, 11, 11, 15, 0, 0, tzinfo=UTC)
 DEFAULT_DATABASE_URL = "postgresql://l10:l10@localhost:5432/l10"
+# The compose stack's public origin only. The test and native stacks (port 3001) set ALLOWED_ORIGINS
+# themselves, so a deployment that forgets it does not also trust the test port (fail closed).
 DEFAULT_ALLOWED_ORIGINS = (
     "http://localhost:3000",
     "http://127.0.0.1:3000",
-    "http://localhost:3001",
-    "http://127.0.0.1:3001",
 )
 
 _DRIVER_SUFFIX = re.compile(r"^(postgres(?:ql)?)(\+[A-Za-z0-9_]+)?://")

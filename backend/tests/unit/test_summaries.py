@@ -1,12 +1,10 @@
 """INT-1 in app/summaries.py: which Issues were solved and which To-Dos were created "during" a meeting.
 
-- A meeting the app started (`links_recorded = true`) counts ONLY the records whose stored
-  `solved_in_meeting_id` / `created_in_meeting_id` is the meeting's id. A record timestamped inside its
-  window but linked to another meeting (back-to-back meetings in the same second), or not linked at all (a
-  write that lost the race with `end`), is not counted.
-- A meeting without recorded links (`links_recorded = false`: the seeded mt1/mt2) uses the timestamp
-  window [started_at, ended_at] (closed), over records not linked to another meeting; a record linked to
-  it by id still counts.
+- Every meeting counts ONLY the records whose stored `solved_in_meeting_id` / `created_in_meeting_id` is
+  the meeting's id. A record timestamped inside its window but linked to another meeting (back-to-back
+  meetings in the same second), or not linked at all (a write that lost the race with `end`), is not
+  counted. The app stores the link while a meeting runs; the seed stores it for the seeded meetings from
+  their closed [started_at, ended_at] windows (RT-23e, `app.seed._meeting_at`).
 
 Pure: fact rows built by hand, no database.
 """
@@ -18,6 +16,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 
 from app.queries import IssueRow, MeetingRow, TodoRow
+from app.seed import _meeting_at
 from app.summaries import created_during, solved_during
 
 pytestmark = pytest.mark.unit
@@ -27,7 +26,7 @@ END = START + timedelta(hours=1)
 SECOND = timedelta(seconds=1)
 
 
-def _meeting(links_recorded: bool, ended_at: datetime | None = END) -> MeetingRow:
+def _meeting(ended_at: datetime | None = END) -> MeetingRow:
     return MeetingRow(
         id="mt_x",
         team_id="team_lead",
@@ -35,7 +34,6 @@ def _meeting(links_recorded: bool, ended_at: datetime | None = END) -> MeetingRo
         ended_at=ended_at,  # type: ignore[arg-type]  # an active meeting has none (state view)
         attendee_ids=("u3",),
         ratings=(),
-        links_recorded=links_recorded,
     )
 
 
@@ -82,38 +80,39 @@ TODOS = [
 ]
 
 
-def test_RT_23d_recorded_links_count_only_records_linked_to_the_meeting() -> None:
-    mt = _meeting(links_recorded=True)
+def test_RT_23d_only_records_linked_to_the_meeting_count() -> None:
+    mt = _meeting()
     assert solved_during(ISSUES, mt) == ["i_linked", "i_linked_late"]
     assert created_during(TODOS, mt) == ["t_linked", "t_linked_late"]
 
 
-def test_RT_23d_recorded_links_active_meeting_is_links_only() -> None:
-    mt = _meeting(links_recorded=True, ended_at=None)
+def test_RT_23d_an_active_meeting_counts_its_links_too() -> None:
+    mt = _meeting(ended_at=None)
     assert solved_during(ISSUES, mt) == ["i_linked", "i_linked_late"]
     assert created_during(TODOS, mt) == ["t_linked", "t_linked_late"]
 
 
-def test_RT_23d_without_recorded_links_the_closed_window_counts_unlinked_records() -> None:
-    mt = _meeting(links_recorded=False)
-    assert solved_during(ISSUES, mt) == [
-        "i_linked",
-        "i_linked_late",
-        "i_unlinked_at_end",
-        "i_unlinked_at_start",
-        "i_unlinked_in",
-    ]
-    assert created_during(TODOS, mt) == [
-        "t_linked",
-        "t_linked_late",
-        "t_unlinked_at_end",
-        "t_unlinked_at_start",
-        "t_unlinked_in",
-    ]
+def _seed_meeting(mid: str, team: str, start: str, end: str | None) -> dict[str, object]:
+    return {"id": mid, "team_id": team, "started_at": start, "ended_at": end}
 
 
-def test_RT_23d_without_recorded_links_an_active_meeting_window_is_open_ended() -> None:
-    mt = _meeting(links_recorded=False, ended_at=None)
-    assert "i_unlinked_out" in solved_during(ISSUES, mt)
-    assert "i_other" not in solved_during(ISSUES, mt)
-    assert "t_unlinked_before" not in created_during(TODOS, mt)
+def test_RT_23e_seed_links_records_inside_a_seeded_meetings_closed_window() -> None:
+    """The seed turns seed.json's timestamps into links: [started_at, ended_at], both ends included, same
+    team only, ended meetings only."""
+    seed = {
+        "meetings": [
+            _seed_meeting("mt_a", "team_lead", "2026-11-09T15:00:00Z", "2026-11-09T16:00:00Z"),
+            _seed_meeting("mt_open", "team_lead", "2026-11-10T15:00:00Z", None),
+        ]
+    }
+
+    def at(ts: str | None, team: str = "team_lead") -> str | None:
+        return _meeting_at(seed, team, None if ts is None else datetime.fromisoformat(ts))
+
+    assert at("2026-11-09T15:00:00+00:00") == "mt_a"  # exactly at the start
+    assert at("2026-11-09T16:00:00+00:00") == "mt_a"  # exactly at the end
+    assert at("2026-11-09T14:59:59+00:00") is None
+    assert at("2026-11-09T16:00:01+00:00") is None
+    assert at("2026-11-09T15:30:00+00:00", team="team_sales") is None  # another team's meeting
+    assert at("2026-11-10T15:30:00+00:00") is None  # a meeting that has not ended links nothing
+    assert at(None) is None

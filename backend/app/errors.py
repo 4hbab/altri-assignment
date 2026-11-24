@@ -20,7 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import DataError
+from sqlalchemy.exc import DataError, IntegrityError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -150,6 +150,17 @@ async def _data_error(_: Request, exc: Exception) -> JSONResponse:
     )
 
 
+async def _integrity_error(_: Request, exc: Exception) -> JSONResponse:
+    """Safety net: a write the database's constraints or role triggers refused (migration 0002) that the
+    API's own checks let through is a conflict with the stored data, not a server error. Nothing is
+    written (the transaction is rolled back); the constraint's name is logged, not returned."""
+    assert isinstance(exc, IntegrityError)
+    diag = getattr(exc.orig, "diag", None)
+    refused_by = getattr(diag, "constraint_name", None) or type(exc.orig).__name__
+    log.warning("database refused a write: %s", refused_by)
+    return envelope(409, "conflict", "The change conflicts with the stored data")
+
+
 async def _unexpected(_: Request, exc: Exception) -> JSONResponse:
     log.exception("unhandled error", exc_info=exc)
     return envelope(500, "internal_error", DEFAULT_MESSAGES[500])
@@ -160,6 +171,7 @@ def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(RequestValidationError, _request_validation_error)
     app.add_exception_handler(DataError, _data_error)
+    app.add_exception_handler(IntegrityError, _integrity_error)
     app.add_exception_handler(Exception, _unexpected)
 
 

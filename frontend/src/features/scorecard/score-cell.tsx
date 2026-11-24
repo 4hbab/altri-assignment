@@ -2,7 +2,7 @@
 
 import { STATUS_CELL_CLASSES, STATUS_GLYPHS, STATUS_LABELS } from "@/components/common/status";
 import type { Cell } from "@/lib/api/types";
-import { numberLabel } from "@/lib/format";
+import { numberLabel, weekLabel } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 import { editScoreButtonLabel, scoreEditorLabel } from "./cell-label";
@@ -62,7 +62,7 @@ export function ScoreCell({
             <button
               type="button"
               data-testid={`make-issue-${cell.measurable_id}-${cell.week_start}`}
-              aria-label="Make it an Issue"
+              aria-label={`Make it an Issue: ${measurableName}, week of ${weekLabel(cell.week_start)}`}
               title="Make it an Issue"
               disabled={makeIssuePending}
               onClick={(e) => {

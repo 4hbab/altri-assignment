@@ -4,8 +4,9 @@ The seed's meetings start mid-afternoon, no seed row sits on a meeting boundary,
 stored meeting id, so RT-21..23 cannot tell these readings apart:
 - INT-3 near local midnight: the reviewed week comes from the local (America/Chicago) date of `started_at`,
   never the UTC date (RT-23c).
-- INT-1: a meeting's window is the closed interval [started_at, ended_at], and rows linked by
-  `solved_in_meeting_id` / `created_in_meeting_id` count even outside the window (RT-23d).
+- INT-1: a meeting's records are exactly the rows linked by `solved_in_meeting_id` /
+  `created_in_meeting_id`, even outside its window; an unlinked row inside the window is not one (RT-23d).
+  The seed derives the seeded meetings' links from their closed windows (RT-23e, tests/unit).
 - INT-2: a record created exactly at `now` exists; an active meeting is not in `meetings` (RT-23d).
 
 Each test inserts its rows inside a transaction that is always rolled back, then computes the report on that
@@ -104,14 +105,15 @@ def test_RT_23c_reviewed_week_uses_the_local_date_of_started_at(conn: Connection
         assert mon["measurable_status"][m] == cells["2026-11-02"], m
 
 
-def test_RT_23d_meeting_window_is_closed_and_stored_links_count(conn: Connection) -> None:
-    """INT-1 and INT-2 on rows the seed does not have."""
+def test_RT_23d_only_linked_records_count_and_as_of_now(conn: Connection) -> None:
+    """INT-1 and INT-2 on rows the seed does not have: a meeting's records are the ones linked to it, even
+    outside its window; an unlinked record inside the window is not part of it."""
     start, end = "2026-11-09T06:00:00Z", "2026-11-09T07:00:00Z"
     _meeting(conn, "mt_edge", "team_lead", start, end, "u3")
-    _todo(conn, "t101", start)  # exactly at started_at: inside the closed window
-    _todo(conn, "t100", end)  # exactly at ended_at: inside the closed window
+    _todo(conn, "t101", start, meeting="mt_edge")  # at started_at, linked
+    _todo(conn, "t100", end, meeting="mt_edge")  # at ended_at, linked
     _todo(conn, "t_9", "2026-11-10T09:00:00Z", meeting="mt_edge")  # outside the window, linked by id
-    _todo(conn, "t102", "2026-11-09T07:00:01Z")  # one second after the end, not linked: not counted
+    _todo(conn, "t103", "2026-11-09T06:30:00Z")  # inside the window, not linked: not counted
     _issue(conn, "i_0a", "2026-11-01T12:00:00Z", solved="2026-11-10T09:00:00Z", meeting="mt_edge")
     _issue(conn, "i_edge_now", "2026-11-11T15:00:00Z")  # created exactly at now: it exists (INT-2)
     _meeting(conn, "mt_edge_active", "team_sales", "2026-11-11T14:00:00Z", None, "u6")  # still running

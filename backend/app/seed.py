@@ -91,6 +91,19 @@ def _req_date(value: str) -> date:
     return date.fromisoformat(value)
 
 
+def _meeting_at(seed: dict[str, Any], team_id: str, ts: datetime | None) -> str | None:
+    """INT-1: the seeded meeting of `team_id` whose [started_at, ended_at] (closed) contains `ts`. seed.json
+    has no meeting links, only timestamps; the seed stores them as links, so every meeting (seeded or run
+    in the app) means the same thing by "during the meeting": the records linked to it."""
+    if ts is None:
+        return None
+    for mt in seed["meetings"]:
+        ended = _ts(mt["ended_at"])
+        if mt["team_id"] == team_id and ended is not None and _req_ts(mt["started_at"]) <= ts <= ended:
+            return str(mt["id"])
+    return None
+
+
 def seed_rows(seed: dict[str, Any]) -> Rows:
     """Map seed.json onto table rows, parents first."""
     rows: Rows = {name: [] for name in TABLE_LOAD_ORDER}
@@ -162,8 +175,6 @@ def seed_rows(seed: dict[str, Any]) -> Rows:
                 "ended_at": ended,
                 "section": "conclude" if ended is not None else "scorecard",
                 "section_started_at": conclude_at if ended is not None else started,
-                # INT-1: seed rows carry no meeting links, so seeded meetings use the timestamp window.
-                "links_recorded": False,
             }
         )
         for uid in mt["attendee_ids"]:
@@ -191,7 +202,7 @@ def seed_rows(seed: dict[str, Any]) -> Rows:
                 "resolution_note": i["resolution_note"],
                 "source_measurable_id": source["measurable_id"] if source else None,
                 "source_week_start": _req_date(source["week_start"]) if source else None,
-                "solved_in_meeting_id": None,  # INT-1: the seed links meetings by timestamp only
+                "solved_in_meeting_id": _meeting_at(seed, i["team_id"], _ts(i["solved_at"])),
             }
         )
     for t in seed["todos"]:
@@ -205,7 +216,7 @@ def seed_rows(seed: dict[str, Any]) -> Rows:
                 "done_at": _ts(t["done_at"]),
                 "created_at": _req_ts(t["created_at"]),
                 "source_issue_id": t["source_issue_id"],
-                "created_in_meeting_id": None,
+                "created_in_meeting_id": _meeting_at(seed, t["team_id"], _req_ts(t["created_at"])),
             }
         )
     return rows
