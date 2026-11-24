@@ -53,10 +53,10 @@ You are picking up a take-home assessment that is fully specified and fully test
 | Review agents | ✅ `.claude/agents/{implementor,code-reviewer,security-reviewer}.md`; vendored Cloudflare security-audit skill |
 | Backend app (`backend/app/`) | ✅ steps 0–6 built, every slice reviewed (code + security) and fixed |
 | Frontend app (`frontend/`) | ✅ step 7 built, reviewed and fixed |
-| docker-compose.yml, docker-compose.test.yml, Dockerfiles, nginx | ✅ written (not run here: no Docker daemon); `scripts/native-stack.sh` runs the same stack natively |
+| docker-compose.yml, docker-compose.test.yml, Dockerfiles, nginx | ✅ `docker compose up --wait` verified from a clean volume (all services healthy, both migrations, two-browser smoke on :3000, report via `exec`); `scripts/native-stack.sh` runs the same stack natively |
 | rules_report.json, decision record, README, E2E-99 trace | ✅ committed |
 
-**Running `scripts/verify.sh --strict` today** (native stack exports, see `scripts/native-stack.sh`): every stage PASS — oracle 11/11; backend ruff + mypy + 1114 pytest; frontend lint + typecheck + Vitest 108 + build; report at 12 dates + committed `rules_report.json`; e2e 38/38. Full security audit run-1: 0 confirmed findings (report in the git-ignored `.security-audit/run-1/`). After the ai-slop-cleaner pass (`.claude/skills/ai-slop-cleaner/`, commits d16b094..085825b), `--strict` is green again. One deferred item: the "no meeting in progress" screen still hard-codes the agenda minutes, because `/meetings/active` returns no agenda when no meeting is active.
+**Running `scripts/verify.sh --strict` today** (native stack exports, see `scripts/native-stack.sh`): every stage PASS — oracle 11/11; backend ruff + mypy + 1114 pytest; frontend lint + typecheck + Vitest 108 + build; report at 12 dates + committed `rules_report.json`; e2e 40/40 (after the review-fix pass: backend 1133 pytest, Vitest 110). Full security audit run-1: 0 confirmed findings (report in the git-ignored `.security-audit/run-1/`). After the ai-slop-cleaner pass (`.claude/skills/ai-slop-cleaner/`, commits d16b094..085825b), `--strict` is green again. One deferred item: the "no meeting in progress" screen still hard-codes the agenda minutes, because `/meetings/active` returns no agenda when no meeting is active.
 
 ## 3. Decisions already made (do not reopen without the user)
 
@@ -167,7 +167,7 @@ Planned additions (don't invent other top-level dirs):
 
 ## 6. Environment facts for this cloud container (verified)
 
-- **There is no Docker daemon** (`/var/run/docker.sock` is missing; the `docker` CLI exists but can't connect). You must still *write* `docker-compose.yml` and `docker-compose.test.yml`, because they are deliverables and PLAT-1a parses the default one. To *run* the test stack here, you need a native stack (section 9, step 0).
+- **Docker:** the daemon isn't running by default, but `dockerd &` works in this container (overlayfs, compose v5). Image builds need the sandbox proxy's CA and can't reach ghcr.io blobs, so local builds use copies of the Dockerfiles that add `/root/.ccr/ca-bundle.crt` and install the same uv from PyPI (the committed Dockerfiles stay as graders need them). Docker Hub may answer 429; retry after a minute. You must still *write* `docker-compose.yml` and `docker-compose.test.yml`, because they are deliverables and PLAT-1a parses the default one. To *run* the test stack here, you need a native stack (section 9, step 0).
 - **Postgres 16 binaries** are in `/usr/lib/postgresql/16/bin` (`initdb`, `pg_ctl`, …); `psql` is on PATH.
   - `initdb` refuses to run as root. Run it as the `postgres` user (`runuser -u postgres -- …`) with a data dir the postgres user can reach.
   - `/tmp/claude-0/…` gets reset to mode 0700, so **don't put the data dir in the scratchpad**. A previous agent used `/var/lib/postgresql/<name>` successfully.
