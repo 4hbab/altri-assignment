@@ -43,8 +43,11 @@ FRONTEND_CMD=${FRONTEND_CMD:-"cd $FRONTEND_DIR && npm ci && npm run lint && npm 
 RULES_REPORT_CMD=${RULES_REPORT_CMD:-"cd $BACKEND_DIR && uv run --quiet python -m app.rules_report --reseed"}
 RULES_REPORT_MODULE=$BACKEND_DIR/app/rules_report.py
 # Playwright against the test stack. --no-install: never let npx fetch a package.
-# Installs pinned deps from the lockfile, type-checks the specs (Playwright strips types without checking), runs.
-E2E_CMD=${E2E_CMD:-"cd $E2E_DIR && npm ci && npx --no-install tsc --noEmit && npx --no-install playwright test"}
+# Installs pinned deps from the lockfile, downloads Playwright's Chromium only if this machine lacks the build
+# that the pinned @playwright/test expects (a fresh machine has none), type-checks the specs (Playwright strips
+# types without checking), runs.
+E2E_BROWSER_CHECK="node -e 'process.exit(require(\"fs\").existsSync(require(\"@playwright/test\").chromium.executablePath()) ? 0 : 1)'"
+E2E_CMD=${E2E_CMD:-"cd $E2E_DIR && npm ci && { $E2E_BROWSER_CHECK || npx --no-install playwright install chromium; } && npx --no-install tsc --noEmit && npx --no-install playwright test"}
 DEFAULT_NOW=2026-11-11T15:00:00Z
 # APP_NOW values the report is checked at (docs/verification/test-plan.md, REP-01)
 REPORT_DATES="

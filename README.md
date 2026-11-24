@@ -12,7 +12,7 @@ Open **http://localhost:3000** and pick a seeded user (e.g. *Casey Cho*, Team Me
 ```
 scripts/verify.sh --strict
 ```
-Unattended: it starts a separate test stack (`docker-compose.yml` + `docker-compose.test.yml`, `APP_ENV=test`, ports 8001/3001/5433), then runs: the rules oracle's self-test; backend lint, mypy and pytest (unit rules, DB constraints, rules report, black-box API and WebSocket tests); frontend lint, typecheck, Vitest and build; the rules report at 12 dates diffed against the oracle; and Playwright (38 specs, two or more browsers). Needs Docker, `uv`, Node 22. Without a Docker daemon, `scripts/native-stack.sh` runs the same stack natively (see its header).
+Unattended: it starts a separate test stack (`docker-compose.yml` + `docker-compose.test.yml`, `APP_ENV=test`, ports 8001/3001/5433), then runs: the rules oracle's self-test; backend lint, mypy and pytest (unit rules, DB constraints, rules report, black-box API and WebSocket tests); frontend lint, typecheck, Vitest and build; the rules report at 12 dates diffed against the oracle; and Playwright (38 specs, two or more browsers). Needs Docker, `uv` and Node 22 on the host; Playwright's Chromium is downloaded on the first run if missing. Without a Docker daemon, `scripts/native-stack.sh` runs the same stack natively (see its header).
 
 ## Rules report
 ```
@@ -30,7 +30,7 @@ Prints the starter-README JSON for `APP_NOW` from a freshly seeded database (`--
 - **INT-1/3** A meeting reviews the last closed week at its start; "during the meeting" = records linked to it (API meetings) or timestamped within it (the two seeded meetings).
 - **INT-2/13** The report is *as of now*: records created, done or solved after `APP_NOW` haven't happened yet.
 - **INT-4** "Now" moves forward from `APP_NOW` in real time (needed for live timers); **INT-18** an ended meeting's timer stops.
-- **INT-5** A Complete Rock with Milestones takes progress from them. **INT-7** Issue-order ties break by id. **INT-12** The report lists current-quarter Rocks only.
+- **INT-5** A Complete Rock with Milestones takes progress from them. **INT-7** Issue-order ties break by id. **INT-12** The report lists every Rock, whatever its quarter; the Team page shows the current quarter's.
 - **INT-6** Owners are the team's Admins/Team Members plus any Admin (Admins act in every team).
 - **INT-8** Another team's resource is 404 (same as missing); a known resource with a forbidden action is 403.
 - **INT-9** Scores can be edited for any of the 13 shown weeks, not future weeks. **INT-10** One rating per attendee, only in Conclude.

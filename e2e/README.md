@@ -31,7 +31,7 @@ npx --no-install tsc --noEmit             # type-check the specs
 | `API_URL` | `http://localhost:8001` | Direct calls to the test-only endpoints (`/api/__test__/*`, `/api/clock`) |
 | `E2E_ARTIFACT` | unset | `1` includes the `@artifact` spec (E2E-99) |
 
-If browsers are missing on a new machine: `npx --no-install playwright install chromium`.
+`scripts/verify.sh` downloads Chromium (`npx --no-install playwright install chromium`) when the pinned Playwright's build is missing; run that yourself when invoking Playwright directly on a new machine.
 
 ## Failure artifact (TEST-5)
 
