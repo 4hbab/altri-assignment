@@ -646,6 +646,17 @@ def test_DB_09e_anchor_clock_re_anchors_without_touching_data(run_seed, autocomm
         run_seed("--reset")
 
 
+def test_DB_09g_seed_refuses_a_company_in_another_time_zone(seed_data) -> None:
+    # INT-19: the rules run in America/Chicago only; loading a company in another zone would make every
+    # week, day and quarter silently wrong, so the seed refuses it. Control: the real seed maps cleanly.
+    from app.seed import seed_rows
+
+    assert seed_rows(seed_data)["companies"][0]["timezone"] == "America/Chicago"
+    other = {**seed_data, "company": {**seed_data["company"], "timezone": "Europe/London"}}
+    with pytest.raises(ValueError, match="Europe/London"):
+        seed_rows(other)
+
+
 def test_DB_09f_plain_seed_rerun_never_resurrects_deleted_rows(run_seed, autocommit_conn) -> None:
     # INT-15: a plain `python -m app.seed` on a seeded database leaves the data alone, so a row a user
     # deleted (here: a cleared score) stays deleted instead of coming back from seed.json.

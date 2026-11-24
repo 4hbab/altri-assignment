@@ -76,6 +76,7 @@ The rule functions take `now` and `tz` as parameters, so most cases are plain un
 | API-22 | Real-time channel: connecting without auth / to another team's meeting | Rejected | ✅ |
 | API-23 | Real-time channel: a message from a non-facilitator claiming an advance | Ignored or rejected; state unchanged | ✅ |
 | API-24 | Test-only clock endpoint when `APP_ENV != test` | 404 | ✅ |
+| API-24b | API startup on a database whose company is in another time zone (INT-19) | refuses to start (RuntimeError); seeded Chicago company starts | ✅ |
 | API-25 | OpenAPI document is served and lists every endpoint used by the frontend | Present | ✅ |
 
 ## 3. Database constraint tests (DB): raw SQL that bypasses the app. PLAT-6.
@@ -159,6 +160,7 @@ Sub-cases (`RT-04b`, `DB-07c`, …) sharpen a parent case. Each is named after i
   - DB-19/19b: column types are timestamptz, date and numeric, and seed timestamps are UTC instants.
 - **Review-driven cases:**
   - DB-09f: the plain seed never resurrects a deleted seeded row (INT-15).
+  - DB-09g: the seed refuses a company in a time zone other than America/Chicago (INT-19).
   - DB-10d: an Issue's or To-Do's meeting must belong to the same team (composite FKs).
   - DB-16b: `advance(0)` never moves the clock backwards.
   - RT-04d, RT-11d, RT-15b, RT-17e, RT-19d, RT-20g, API-05c: input guards of the pure rules.

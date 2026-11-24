@@ -29,7 +29,7 @@ Prints the starter-README JSON for `APP_NOW` computed on a freshly seeded databa
 ## Assumptions (where the brief is silent; full list in `docs/requirements.md` §4)
 - **INT-1/3** A meeting reviews the last closed week at its start; "during the meeting" = records linked to it (API meetings) or timestamped within it (the two seeded meetings).
 - **INT-2/13** The report is *as of now*: records created, done or solved after `APP_NOW` haven't happened yet.
-- **INT-4** "Now" moves forward from `APP_NOW` in real time (needed for live timers); **INT-18** an ended meeting's timer stops.
+- **INT-4** "Now" moves forward from `APP_NOW` in real time (needed for live timers); **INT-18** an ended meeting's timer stops. **INT-19** One company time zone, America/Chicago; the seed and the API refuse a company stored in another.
 - **INT-5** A Complete Rock with Milestones takes progress from them. **INT-7** Issue-order ties break by id. **INT-12** The report lists every Rock, whatever its quarter; the Team page shows the current quarter's.
 - **INT-6** Owners are the team's Admins/Team Members plus any Admin (Admins act in every team).
 - **INT-8** Another team's resource is 404 (same as missing); a known resource with a forbidden action is 403.

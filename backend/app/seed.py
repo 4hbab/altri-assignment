@@ -34,6 +34,7 @@ from . import clock
 from .config import Settings
 from .db import make_engine, make_session_factory
 from .domain.agenda import AGENDA, SECTIONS
+from .domain.time import COMPANY_TZ
 from .models import TABLE_LOAD_ORDER, Base, Company
 
 # A seeded (ended) meeting is put in Conclude, which starts after the sections before it (MT-1 agenda).
@@ -88,6 +89,8 @@ def seed_rows(seed: dict[str, Any]) -> Rows:
     """Map seed.json onto table rows, parents first."""
     rows: Rows = {name: [] for name in TABLE_LOAD_ORDER}
     co = seed["company"]
+    if co["timezone"] != COMPANY_TZ.key:  # INT-19: the rules run in one constant zone
+        raise ValueError(f"seed company timezone {co['timezone']!r} is not {COMPANY_TZ.key!r}")
     rows["companies"].append({"id": co["id"], "name": co["name"], "timezone": co["timezone"]})
     for t in seed["teams"]:
         rows["teams"].append({"id": t["id"], "company_id": co["id"], "name": t["name"]})

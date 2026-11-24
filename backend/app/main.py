@@ -16,6 +16,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI
 from pydantic import BaseModel
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from . import clock
@@ -23,7 +24,9 @@ from .api import register_routers
 from .broadcast import WebSocketBroadcaster
 from .config import Settings
 from .db import get_db, make_engine, make_session_factory
+from .domain.time import COMPANY_TZ
 from .errors import NoStoreApiMiddleware, WriteGuardMiddleware, install_error_handlers
+from .models import Company
 
 API_VERSION = "0.1.0"
 
@@ -49,6 +52,19 @@ def register_public_routes(app: FastAPI) -> None:
         return ClockOut(now=clock.format_ts_ms(clock.now(db)))
 
 
+def check_company_time_zone(engine: Engine) -> None:
+    """INT-19: the week, day and quarter rules run in one constant zone, COMPANY_TZ (app/domain/time.py),
+    because the product has one company. Refuse to serve a database whose company is stored in another
+    zone instead of silently computing its weeks in the wrong one."""
+    with engine.connect() as conn:
+        zones = set(conn.execute(select(Company.timezone)).scalars())
+    other = sorted(zones - {COMPANY_TZ.key})
+    if other:
+        raise RuntimeError(
+            f"companies.timezone is {', '.join(other)}, but the business rules run in {COMPANY_TZ.key}"
+        )
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     engine = make_engine(settings)
@@ -58,6 +74,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        check_company_time_zone(engine)
         broadcaster.bind(asyncio.get_running_loop())
         yield
         broadcaster.shutdown()
