@@ -24,8 +24,9 @@ from __future__ import annotations
 import re
 import secrets
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -865,6 +866,12 @@ def test_API_40_rocks_are_for_the_current_quarter_only(anon: httpx.Client) -> No
 # ---------------------------------------------------------------------------
 # API-41: the Team page endpoints agree with the oracle at other pinned instants
 # ---------------------------------------------------------------------------
+def _quarter_of_local_date(now: str) -> str:
+    """Calendar quarter of now's date in company time, computed independently of the app."""
+    local = datetime.fromisoformat(now.replace("Z", "+00:00")).astimezone(ZoneInfo("America/Chicago")).date()
+    return f"{local.year}-Q{(local.month - 1) // 3 + 1}"
+
+
 @pytest.mark.parametrize(
     "now",
     [
@@ -892,10 +899,12 @@ def test_API_41_team_page_values_match_oracle_at(anon: httpx.Client, now: str) -
             assert todos["completion"] == expected["todo_completion"][sc["last_closed_week"]]
             assert sorted(t["id"] for t in todos["todos"] if t["overdue"]) == expected["overdue_todos"]
 
+            # The page shows the current quarter's Rocks (RK-1); the report lists every Rock (INT-12).
             rocks = get_ok(admin, f"/api/teams/{team_id}/rocks")
+            quarter = _quarter_of_local_date(now)
             assert {
                 r["id"]: {"status": r["status"], "progress_percent": r["progress_percent"]} for r in rocks
-            } == expected["rocks"]
+            } == {rid: v for rid, v in expected["rocks"].items() if ROCKS[rid]["quarter"] == quarter}
 
             issues = get_ok(admin, f"/api/teams/{team_id}/issues")
             assert [i["id"] for i in issues] == expected["issue_order"]
