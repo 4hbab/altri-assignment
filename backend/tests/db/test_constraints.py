@@ -324,8 +324,10 @@ def test_DB_07b_other_dangling_references_are_rejected(
         insert(**valid.get(kind, {}))
     if kind == "meeting":
         db.execute("UPDATE meetings SET ended_at = %s WHERE team_id = %s", [T1, world.team_b])
+    # A rating's dangling reference must fail on meeting_ratings itself, not on the helper's attendee row.
+    extra = {"attend": False} if kind == "rating" else {}
     with rejects(ForeignKeyViolation):
-        insert(**{**valid.get(kind, {}), **override})
+        insert(**{**valid.get(kind, {}), **override, **extra})
 
 
 def test_DB_07c_team_with_dangling_company_is_rejected(db, rejects) -> None:
@@ -1058,6 +1060,61 @@ def test_DB_20b_nullable_columns_accept_null(rows, world, accepts) -> None:
         rows.todo(done_at=None, source_issue_id=None, created_in_meeting_id=None)
         rows.meeting(ended_at=None, team_id=world.team_b)
         rows.session(revoked_at=None)
+
+
+# ================================================================ DB-22: role invariants (migration 0002)
+# Brief 2.4/2.7: only an Admin, or a Team Member of the team, owns items, facilitates or rates; a rating
+# belongs to an attendee. Each refusal is paired with an accepted control that differs only in the user.
+
+
+def test_DB_22a_rating_by_a_non_attendee_is_rejected(rows, world, rejects, accepts) -> None:
+    with rejects(ForeignKeyViolation):
+        rows.rating(attend=False)
+    with accepts():
+        rows.rating()  # the same user once they attend
+
+
+def test_DB_22b_observer_cannot_rate_even_as_an_attendee(rows, world, rejects, accepts) -> None:
+    with rejects(CheckViolation):
+        rows.rating(user_id=world.observer)
+    with accepts():
+        rows.rating(user_id=world.member)
+
+
+def test_DB_22c_observer_cannot_facilitate(rows, world, rejects, accepts) -> None:
+    # team_b has no active meeting (meeting_a in team_a has ended): only the facilitator differs.
+    with rejects(CheckViolation):
+        rows.meeting(team_id=world.team_b, facilitator_id=world.observer)
+    with accepts():
+        rows.meeting(team_id=world.team_b, facilitator_id=world.member)
+
+
+@pytest.mark.parametrize("kind", ["issue", "todo", "rock", "measurable"])
+def test_DB_22d_observer_cannot_own(rows, world, rejects, accepts, kind: str) -> None:
+    build = getattr(rows, kind)
+    with rejects(CheckViolation):
+        build(owner_id=world.observer)
+    with accepts():
+        build(owner_id=world.member)
+
+
+@pytest.mark.parametrize("kind", ["issue", "todo"])
+def test_DB_22e_team_member_cannot_own_in_a_team_they_are_not_in_but_an_admin_can(
+    rows, world, rejects, accepts, kind: str
+) -> None:
+    team_c = rows.team()  # the member belongs to team_a and team_b only
+    build = getattr(rows, kind)
+    with rejects(CheckViolation):
+        build(team_id=team_c, owner_id=world.member)
+    with accepts():
+        build(team_id=team_c, owner_id=world.admin)  # INT-6: any Admin, member or not
+
+
+def test_DB_22f_reassigning_an_owner_to_an_observer_is_rejected(db, world, rejects, accepts) -> None:
+    with rejects(CheckViolation):
+        db.execute("UPDATE issues SET owner_id = %s WHERE id = %s", [world.observer, world.issue_a])
+    with accepts():
+        db.execute("UPDATE issues SET owner_id = %s WHERE id = %s", [world.admin, world.issue_a])
 
 
 # ================================================================ DB-21: migrations (contracts.md 3)

@@ -279,6 +279,10 @@ class MeetingRating(Base):
     __table_args__ = (
         PrimaryKeyConstraint("meeting_id", "user_id"),
         CheckConstraint("rating BETWEEN 1 AND 10", name="rating_range"),
+        # MT-8: only an attendee rates (migration 0002). The rater's role is checked by a trigger.
+        ForeignKeyConstraint(
+            ["meeting_id", "user_id"], ["meeting_attendees.meeting_id", "meeting_attendees.user_id"]
+        ),
     )
 
     meeting_id: Mapped[str] = mapped_column(Text, ForeignKey("meetings.id"))

@@ -169,6 +169,7 @@ Sub-cases (`RT-04b`, `DB-07c`, …) sharpen a parent case. Each is named after i
   - DB-09e: `--anchor-clock` re-anchors without touching data.
   - DB-20/20b: every listed column is NOT NULL (62 columns), and the nullable ones accept NULL.
   - DB-21: Alembic upgrade, downgrade and upgrade again, plus `alembic check` with no drift.
+  - DB-22: role invariants (migration 0002): a non-attendee's rating, an Observer's rating, an Observer facilitator, an Observer owner (Issue, To-Do, Rock, Measurable), a Team Member owning in a team they're not in, and reassigning an owner to an Observer are refused; each paired with an accepted control (an Admin owns in any team).
 - **REP-01e:** the report reads the live database, not `seed.json`.
 - **E2E:** 12b (over-long title refused visibly), 14b (concurrent solve conflict shown, first note kept), 25b (same-section sync on the meeting page), 26b (Conclude stays live).
 - **REP:**
@@ -207,7 +208,7 @@ Sub-cases (`RT-04b`, `DB-07c`, …) sharpen a parent case. Each is named after i
 | PLAT-2 | DB-09, ids asserted throughout |
 | PLAT-3 / INT-4 | RT-01..03, RT-13, API-21, API-21b, API-24, API-42, API-51, REP-01 |
 | PLAT-5 | API-25 |
-| PLAT-6 | DB-01..DB-21 |
+| PLAT-6 | DB-01..DB-22 |
 | AUTH-1 | API-10, API-26, E2E-01 |
 | AUTH-2 | API-09, API-27, API-28, E2E-02 |
 | AUTH-3 | API-01, API-07, API-22, E2E-03 |

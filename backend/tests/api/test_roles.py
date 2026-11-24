@@ -173,8 +173,14 @@ def test_API_15_observer_facilitator_cannot_advance_or_end(as_user: AsUser) -> N
     casey, olive = as_user(TM_LEAD), as_user(OBS_LEAD)
     meeting_id = start_meeting(casey)["id"]
     join(olive, meeting_id)
-    with psycopg.connect(DATABASE_URL) as conn:  # a state the API never creates: an Observer facilitating
-        conn.execute("UPDATE meetings SET facilitator_id = %s WHERE id = %s", (OBS_LEAD, meeting_id))
+    forge = "UPDATE meetings SET facilitator_id = %s WHERE id = %s"
+    # The database refuses an Observer facilitator (DB-22c) ...
+    with psycopg.connect(DATABASE_URL) as conn, pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute(forge, (OBS_LEAD, meeting_id))
+    with psycopg.connect(DATABASE_URL) as conn:  # ... so forge it with the trigger off for this statement
+        conn.execute("ALTER TABLE meetings DISABLE TRIGGER trg_meetings_facilitator_can_write")
+        conn.execute(forge, (OBS_LEAD, meeting_id))
+        conn.execute("ALTER TABLE meetings ENABLE TRIGGER trg_meetings_facilitator_can_write")
     before = meeting_state(casey, meeting_id)
     r = olive.post(mt_path(LEAD, meeting_id, "/advance"), json={"from_section": "scorecard"})
     assert_error(r, 403, "forbidden")

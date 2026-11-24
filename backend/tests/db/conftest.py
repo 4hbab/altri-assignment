@@ -259,10 +259,22 @@ class Rows:
         )
 
     def rating(self, **over: Any) -> None:
-        self._insert(
-            "meeting_ratings",
-            {"meeting_id": self.w.meeting_a, "user_id": self.w.member, "rating": 8, "updated_at": T0, **over},
-        )
+        """A rating by an attendee: the rater is made an attendee first unless `attend=False` (DB-22)."""
+        attend = over.pop("attend", True)
+        values = {
+            "meeting_id": self.w.meeting_a,
+            "user_id": self.w.member,
+            "rating": 8,
+            "updated_at": T0,
+            **over,
+        }
+        if attend:
+            self.conn.execute(
+                "INSERT INTO meeting_attendees (meeting_id, user_id, joined_at) VALUES (%s, %s, %s)"
+                " ON CONFLICT DO NOTHING",
+                [values["meeting_id"], values["user_id"], T0],
+            )
+        self._insert("meeting_ratings", values)
 
     def rock(self, **over: Any) -> str:
         rid = over.pop("id", self.w.new_id("r"))

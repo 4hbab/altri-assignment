@@ -143,7 +143,8 @@ Table and column names are fixed. Constraint names are free. **Every listed colu
 | `todos` | `id` PK, `team_id` FK, `title` non-blank, `owner_id` FK, `due_date` date, `done_at` timestamptz null, `created_at` timestamptz, `source_issue_id` null, `created_in_meeting_id` null, **FK (team_id, created_in_meeting_id) → meetings(team_id, id)**; **FK (team_id, source_issue_id) → issues(team_id, id)** |
 | `meetings` | `id` PK, `team_id` FK, `facilitator_id` FK, `started_at`, `ended_at` null, `section` ∈ {`scorecard`,`ids`,`conclude`}, `section_started_at`; check ended_at ≥ started_at; **partial UNIQUE(team_id) WHERE ended_at IS NULL**; UNIQUE(team_id, id). Extra column (not used by the DB-* tests): `links_recorded` boolean NOT NULL DEFAULT false, true for meetings the app starts (INT-1). |
 | `meeting_attendees` | `meeting_id` FK, `user_id` FK, `joined_at`; PK(meeting_id, user_id) |
-| `meeting_ratings` | `meeting_id` FK, `user_id` FK, `rating` int **check 1..10**, `updated_at`; **PK(meeting_id, user_id)** |
+| `meeting_ratings` | `meeting_id` FK, `user_id` FK, `rating` int **check 1..10**, `updated_at`; **PK(meeting_id, user_id)**; FK (meeting_id, user_id) → `meeting_attendees` (only attendees rate) |
+| *role triggers* | Migration 0002: `measurables`, `rocks`, `issues`, `todos` owners, the `meetings` facilitator and the `meeting_ratings` rater must be an Admin or a Team Member of the row's team, else `check_violation` (DB-22). A missing user or team is left to the FKs. |
 | `app_clock` | `id` PK check (id = 1), `base_instant` timestamptz, `wall_anchor` timestamptz (INT-4) |
 | `sessions` | `id` PK (random, at least 128 bits, stored hashed or as is), `user_id` FK, `created_at`, `revoked_at` timestamptz null. The `l10_session` cookie carries the session id; sign-out revokes it, so replaying the old cookie gives 401. |
 
