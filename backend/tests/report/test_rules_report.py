@@ -255,6 +255,25 @@ def test_REP_01d_cli_reseed_flag_reloads_the_seed_first(run_cli, oracle, assert_
         run_cli("app.seed", "--reset")
 
 
+def test_REP_01f_cli_reseed_leaves_the_database_unchanged(run_cli, oracle, assert_same, database_url) -> None:
+    # The report runs on a freshly seeded database (REP-01d) without resetting a running demo: its data
+    # and its clock anchor are exactly as before (the reseed happens in a transaction that is rolled back).
+    now = "2026-12-01T15:00:00Z"
+    try:
+        with psycopg.connect(database_url, autocommit=True) as conn:
+            conn.execute("UPDATE todos SET done_at = NULL WHERE id = 't28'")
+            conn.execute("UPDATE issues SET priority = 1 WHERE id = 'i2'")
+            clock_before = conn.execute("SELECT * FROM app_clock").fetchall()
+        out = run_cli("app.rules_report", "--reseed", app_now=now).stdout
+        assert_same(oracle(now), json.loads(out))
+        with psycopg.connect(database_url, autocommit=True) as conn:
+            assert conn.execute("SELECT done_at FROM todos WHERE id = 't28'").fetchone() == (None,)
+            assert conn.execute("SELECT priority FROM issues WHERE id = 'i2'").fetchone() == (1,)
+            assert conn.execute("SELECT * FROM app_clock").fetchall() == clock_before
+    finally:
+        run_cli("app.seed", "--reset")
+
+
 def test_REP_01e_report_reads_the_live_database_not_seed_json(
     oracle, oracle_on, seed, assert_same, run_cli, database_url
 ) -> None:

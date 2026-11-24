@@ -1,8 +1,10 @@
 """The rules report (REP-1, REP-2; brief section 2.6, starter README "Rules report format").
 
     python -m app.rules_report            print build_report(APP_NOW) as JSON (indent 2) to stdout
-    python -m app.rules_report --reseed   reload the seed first (`python -m app.seed --reset`), then print:
-                                          the brief's "freshly seeded database". Only the JSON goes to stdout.
+    python -m app.rules_report --reseed   the same on a freshly seeded database (the brief's wording):
+                                          seed and report run in ONE transaction that is rolled back,
+                                          so the database keeps its data, sessions and clock (a running
+                                          demo is untouched). Only the JSON goes to stdout.
 
 Every value is computed from the rows in the configured database by the pure rules in app/domain/, read
 "as of now" (INT-2, INT-13; see app/queries.py):
@@ -30,6 +32,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from sqlalchemy import Connection
+from sqlalchemy.orm import Session
 
 from . import seed as seed_module
 from .clock import format_ts
@@ -66,6 +69,30 @@ def build_report(now: datetime, settings: Settings | None = None) -> JSONDict:
             conn.execution_options(isolation_level="REPEATABLE READ", postgresql_readonly=True)
             with conn.begin():
                 return compute_report(conn, now)
+    finally:
+        engine.dispose()
+
+
+def build_report_on_fresh_seed(now: datetime, settings: Settings, seed: dict[str, Any]) -> JSONDict:
+    """The report for `now` on a freshly seeded database, without changing the database.
+
+    Truncates, reloads the seed and builds the report in one transaction, then rolls it back. Other
+    sessions keep seeing the old rows (and block on the TRUNCATE's lock for the second this takes).
+    """
+    require_aware(now, "now")
+    engine = make_engine(settings)
+    try:
+        with engine.connect() as conn:
+            transaction = conn.begin()
+            try:
+                # The Session runs in a savepoint of the connection's transaction and never commits; the
+                # report is read inside it, before closing the Session discards the savepoint.
+                with Session(bind=conn, join_transaction_mode="create_savepoint") as session:
+                    seed_module.reset(session, seed, settings.app_now)
+                    session.flush()
+                    return compute_report(session.connection(), now.astimezone(UTC))
+            finally:
+                transaction.rollback()
     finally:
         engine.dispose()
 
@@ -146,14 +173,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--reseed",
         action="store_true",
-        help="reload the seed first (truncate and reload, like `python -m app.seed --reset`)",
+        help="report on a freshly seeded database (reloaded in a transaction that is rolled back afterwards, "
+        "so the database itself is left unchanged)",
     )
     args = parser.parse_args(argv)
     settings = Settings()
     if args.reseed:
-        # seed.run returns its status line instead of printing it, so stdout stays pure JSON.
-        seed_module.run("reset", settings, seed_module.load_seed_file())
-    report = build_report(settings.app_now, settings)
+        report = build_report_on_fresh_seed(settings.app_now, settings, seed_module.load_seed_file())
+    else:
+        report = build_report(settings.app_now, settings)
     sys.stdout.write(json.dumps(report, indent=2) + "\n")
     return 0
 

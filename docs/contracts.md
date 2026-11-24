@@ -113,7 +113,8 @@ def make_issue_title(measurable_name: str, week_start: date) -> str    # "New de
 ```python
 def build_report(now: datetime) -> dict    # reads the configured database; README format; as-of-now (INT-2)
 # CLI: `python -m app.rules_report` prints build_report(APP_NOW) as JSON (indent 2) to stdout.
-#      `--reseed` reloads the seed first (what the brief calls "a freshly seeded database").
+#      `--reseed` reports on a freshly seeded database (the brief's wording): it reloads the seed and builds
+#      the report in one transaction that is rolled back, so the database's data and clock are unchanged.
 ```
 
 ### `app/seed.py`

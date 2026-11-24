@@ -19,7 +19,7 @@ Unattended: it starts a separate test stack (`docker-compose.yml` + `docker-comp
 docker compose run --rm api python -m app.rules_report --reseed          # at the default now
 docker compose run --rm -e APP_NOW=2026-12-01T15:00:00Z api python -m app.rules_report --reseed
 ```
-Prints the starter-README JSON for `APP_NOW` from a freshly seeded database (`--reseed` reloads the seed, so it also resets the running demo's data). Committed output: [`rules_report.json`](rules_report.json). Locally: `cd backend && DATABASE_URL=… uv run python -m app.rules_report --reseed`.
+Prints the starter-README JSON for `APP_NOW` computed on a freshly seeded database. `--reseed` reloads the seed inside one transaction and rolls it back, so the running demo keeps its data and clock. Committed output: [`rules_report.json`](rules_report.json). Locally: `cd backend && DATABASE_URL=… uv run python -m app.rules_report --reseed`.
 
 ## Fixtures and clock
 - **Clock.** Business logic never reads the system clock. "Now" is one DB row (`app_clock`: `base_instant + (wall − wall_anchor)`), so restarts and workers agree and timers keep running; every `docker compose up` re-anchors it to `APP_NOW`. Unit tests pass `now` explicitly; API and E2E tests pin it through test-only endpoints (`/api/__test__/reset|clock|clock/advance`), which exist only when `APP_ENV=test` (never in `docker-compose.yml`). The rules report uses `APP_NOW` exactly.
