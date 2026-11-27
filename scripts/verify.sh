@@ -115,6 +115,53 @@ run() { # name, command
 }
 skip() { echo; echo "=== [$1] SKIP: $2"; record "$1" "SKIP ($2)"; }
 
+# ---- host tools: a stage whose command needs a tool this machine lacks FAILS with an install hint,
+# instead of a bare "command not found" buried in the log. Only tools the command actually invokes count,
+# so overriding a *_CMD (e.g. to run inside a container) drops the requirement.
+install_hint() {
+  case "$1" in
+    uv) echo "uv: https://docs.astral.sh/uv/getting-started/installation/ (Linux/WSL/macOS: curl -LsSf https://astral.sh/uv/install.sh | sh, then open a new shell)" ;;
+    node|npm|npx) echo "$1: Node 22 with npm, https://nodejs.org/en/download (or nvm install 22)" ;;
+    python3) echo "python3: Python 3.12+" ;;
+    *) echo "$1" ;;
+  esac
+}
+missing_tools() { # command string -> space-separated missing tools
+  out=""
+  for t in uv node npm npx python3; do
+    case " $1 " in *[\ \;\&\|\(\{]"$t "*) command -v "$t" >/dev/null 2>&1 || out="$out $t" ;; esac
+  done
+  echo $out
+}
+stage_cmd() { # stage -> the command(s) it runs
+  case "$1" in
+    oracle) echo "python3 tests/oracle/test_oracle.py" ;;
+    backend) echo "$BACKEND_CMD" ;;
+    frontend) echo "$FRONTEND_CMD" ;;
+    report) echo "$RULES_REPORT_CMD ; python3 scripts/compare_rules_report.py" ;;
+    e2e) echo "$E2E_CMD" ;;
+  esac
+}
+tools_ok() { # stage -> 0 if its tools are present; otherwise records FAIL and prints how to install them
+  m=$(missing_tools "$(stage_cmd "$1")")
+  [ -z "$m" ] && return 0
+  echo; echo "=== [$1] FAIL: missing on this machine:$( for t in $m; do printf ' %s' "$t"; done)"
+  for t in $m; do echo "    install $(install_hint "$t")"; done
+  record "$1" "FAIL (missing: $m)"
+  return 1
+}
+PREFLIGHT=""
+for s in $STAGES; do
+  m=$(missing_tools "$(stage_cmd "$s")")
+  [ -n "$m" ] && PREFLIGHT="$PREFLIGHT
+  $s needs: $m"
+done
+if [ -n "$PREFLIGHT" ]; then
+  echo "=== preflight: tools missing on this machine (these stages will FAIL; Ctrl-C now to install them first):$PREFLIGHT"
+  for t in $(printf '%s' "$PREFLIGHT" | sed -n 's/.*needs: //p' | tr ' ' '\n' | sort -u); do echo "    install $(install_hint "$t")"; done
+  echo
+fi
+
 # ---- test stack: started once if any selected stage needs it and the override exists
 needs_stack=0
 for s in $STAGES; do case "$s" in backend|report|e2e) needs_stack=1 ;; esac; done
@@ -133,17 +180,19 @@ fi
 for s in $STAGES; do
   case "$s" in
     oracle)
-      run oracle "python3 tests/oracle/test_oracle.py" ;;
+      tools_ok oracle && run oracle "python3 tests/oracle/test_oracle.py" ;;
     backend)
       if [ ! -d "$BACKEND_DIR" ]; then skip backend "$BACKEND_DIR/ not present"
       elif [ $STACK_OK -eq 0 ]; then record backend "FAIL (test stack down)"
-      else run backend "$BACKEND_CMD"; fi ;;
+      elif tools_ok backend; then run backend "$BACKEND_CMD"; fi ;;
     frontend)
-      if [ -d "$FRONTEND_DIR" ]; then run frontend "$FRONTEND_CMD"; else skip frontend "$FRONTEND_DIR/ not present"; fi ;;
+      if [ ! -d "$FRONTEND_DIR" ]; then skip frontend "$FRONTEND_DIR/ not present"
+      elif tools_ok frontend; then run frontend "$FRONTEND_CMD"; fi ;;
     report)
       if [ -z "$RULES_REPORT_CMD" ]; then skip report "RULES_REPORT_CMD not set"
       elif [ ! -f "$RULES_REPORT_MODULE" ]; then skip report "$RULES_REPORT_MODULE not present"
       elif [ $STACK_OK -eq 0 ]; then record report "FAIL (test stack down)"
+      elif ! tools_ok report; then :
       else
         ok=1
         for d in $REPORT_DATES; do
@@ -162,7 +211,7 @@ for s in $STAGES; do
     e2e)
       if [ ! -d "$E2E_DIR" ]; then skip e2e "$E2E_DIR/ not present"
       elif [ $STACK_OK -eq 0 ]; then record e2e "FAIL (test stack down)"
-      else run e2e "$E2E_CMD"; fi ;;
+      elif tools_ok e2e; then run e2e "$E2E_CMD"; fi ;;
   esac
 done
 
