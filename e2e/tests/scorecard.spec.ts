@@ -41,6 +41,8 @@ const LEADERSHIP_MEASURABLES = [
 ];
 
 test('E2E-05 scorecard grid shows 5 measurables x 13 weeks with server statuses', async ({ page }) => {
+  // Pinned rather than inherited from the device preset: the layout checks below depend on it.
+  await page.setViewportSize({ width: 1280, height: 720 });
   await loginAs(page, 'u2');
   await gotoTeam(page, 'team_lead');
 
@@ -80,24 +82,39 @@ test('E2E-05 scorecard grid shows 5 measurables x 13 weeks with server statuses'
   }
   await expect(page.getByTestId(/^measurable-goal-/)).toHaveCount(5);
 
-  // Layout (Desktop Chrome, 1280 px, as an editor whose cells carry Make it an Issue flags): the whole
-  // 13-week grid fits, so the earliest week is in view on load, and no Goal sits under the pinned
-  // Measurable column (the grid used to overflow, auto-scroll right and cover the start of Goal).
-  // Geometry, not toBeInViewport: a cell hidden under the pinned columns still counts as in the viewport.
+  // Layout, as an editor whose cells carry Make it an Issue flags (the widest grid). Measured by
+  // geometry: toBeInViewport ignores sticky overlap, so a covered cell would still count as visible.
   const grid = page.getByRole('table').locator('xpath=..');
-  const overflow = await grid.evaluate((el) => el.scrollWidth - el.clientWidth);
-  expect(overflow, 'the 13-week grid fits without horizontal scrolling').toBeLessThanOrEqual(0);
+  const rowOf = (id: string) => page.getByRole('row').filter({ has: scoreCell(page, id, '2026-11-09') });
+
+  // 1280 px: the whole 13-week grid fits, so nothing scrolls and the earliest week starts right of the
+  // label columns (the grid used to overflow by 25 px, auto-scroll right and cover the start of Goal).
+  expect(await grid.evaluate((el) => el.scrollWidth - el.clientWidth), 'the grid fits at 1280 px').toBeLessThanOrEqual(0);
   for (const m of LEADERSHIP_MEASURABLES) {
-    const row = page.getByRole('row').filter({ has: scoreCell(page, m.id, '2026-11-09') });
-    const header = await row.getByRole('rowheader').boundingBox();
-    const goalCell = await row.getByRole('cell').filter({ has: page.getByTestId(`measurable-goal-${m.id}`) }).boundingBox();
-    const goal = await row.getByTestId(`measurable-goal-${m.id}`).boundingBox();
+    const goalCell = await rowOf(m.id).getByRole('cell').filter({ has: page.getByTestId(`measurable-goal-${m.id}`) }).boundingBox();
     const firstWeek = await scoreCell(page, m.id, WEEKS[0]).boundingBox();
-    expect(header && goalCell && goal && firstWeek, `${m.id} boxes`).toBeTruthy();
-    expect(goal!.x, `${m.id} goal is not under the Measurable column`).toBeGreaterThanOrEqual(header!.x + header!.width);
-    expect(firstWeek!.x, `${m.id} ${WEEKS[0]} is not under the pinned columns`).toBeGreaterThanOrEqual(
-      goalCell!.x + goalCell!.width - 1,
-    );
+    expect(goalCell && firstWeek, `${m.id} boxes`).toBeTruthy();
+    expect(firstWeek!.x, `${m.id} ${WEEKS[0]} starts right of Goal`).toBeGreaterThanOrEqual(goalCell!.x + goalCell!.width - 1);
+  }
+
+  // 1024 px: the grid overflows and opens scrolled to the newest week; Goal stays pinned beside
+  // Measurable, uncovered (the point at its text's left edge belongs to Goal, not to Measurable).
+  await page.setViewportSize({ width: 1024, height: 720 });
+  await gotoTeam(page, 'team_lead');
+  await expect(scoreCell(page, 'm1', WEEKS[0])).toBeAttached();
+  expect(await grid.evaluate((el) => el.scrollLeft), 'the grid opened scrolled to the newest week').toBeGreaterThan(0);
+  for (const m of LEADERSHIP_MEASURABLES) {
+    const header = await rowOf(m.id).getByRole('rowheader').boundingBox();
+    const goal = page.getByTestId(`measurable-goal-${m.id}`);
+    const goalBox = await goal.boundingBox();
+    expect(header && goalBox, `${m.id} boxes`).toBeTruthy();
+    expect(goalBox!.x, `${m.id} goal is right of the Measurable column`).toBeGreaterThanOrEqual(header!.x + header!.width);
+    const onTop = await goal.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + 1, r.top + r.height / 2);
+      return hit !== null && el.closest('td')!.contains(hit);
+    });
+    expect(onTop, `${m.id} goal is not covered`).toBe(true);
   }
 
   // Exact cells from the spec table.

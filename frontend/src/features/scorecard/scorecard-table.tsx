@@ -54,7 +54,8 @@ export function ScorecardTable({
   // The weeks that matter (the last closed one and the current one) are the last two columns: when the
   // grid is wider than its box (below desktop width), open it scrolled to the right end so they are
   // visible without scrolling (the label columns are pinned). Again whenever the window moves to a new week.
-  // The scroll padding (about the pinned columns' width) makes Tab scroll a focused cell out from under them.
+  // The scroll padding (about the pinned columns' width) is where the browser lands a cell it scrolls into
+  // view for focus; a cell still partly inside the box is not scrolled, so it can stay partly covered.
   const scroller = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = scroller.current;

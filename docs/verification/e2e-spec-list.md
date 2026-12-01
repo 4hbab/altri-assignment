@@ -79,7 +79,7 @@ This is the full list of end-to-end specs, written so each one can be implemente
 **E2E-05 · Scorecard grid and statuses** · P1 · SC-1, RULE-1
 - As u2 on Leadership.
 - Expect 5 Measurable rows (m1–m5) × 13 week columns, **Aug 17 … Nov 9**. Each row shows owner, goal and unit.
-- Layout at the 1280 px desktop viewport: the grid fits without horizontal scrolling, no Goal is covered by the pinned Measurable column, and the Aug 17 cells start right of the pinned Goal column (checked by geometry: `toBeInViewport` ignores sticky overlap).
+- Layout, checked by geometry (`toBeInViewport` ignores sticky overlap). At 1280 px the grid fits without horizontal scrolling and the Aug 17 cells start right of the Goal column. At 1024 px the grid opens scrolled right (`scrollLeft > 0`) and every Goal stays right of the pinned Measurable column and uncovered (`elementFromPoint` at its text lands in the Goal cell).
 
 | Cell | Score | `data-status` | Why |
 |---|---|---|---|
