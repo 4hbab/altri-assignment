@@ -57,7 +57,7 @@ export function ScoreCell({
       {editing ? (
         <ScoreEditor label={editorLabel} initialValue={valueText ?? ""} onSave={onSave} onCancel={onCancel} />
       ) : (
-        <span className="flex items-center justify-end gap-1">
+        <span className="flex items-center justify-end gap-0.5">
           {offerIssue && (
             <button
               type="button"

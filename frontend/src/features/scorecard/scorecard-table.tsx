@@ -8,6 +8,15 @@ import { cn } from "@/lib/utils";
 
 import { ScoreCell } from "./score-cell";
 
+/**
+ * The label columns stay put while the weeks scroll under them. Measurable has a fixed width so Goal
+ * can be pinned right next to it (left-40 = its width); otherwise scrolling slid Goal under Measurable.
+ * Goal is pinned from `sm` up only: on a phone the two together would leave no room for the weeks.
+ * The inset shadow is Goal's right edge (a collapsed border does not travel with a sticky cell).
+ */
+const MEASURABLE_COL = "sticky left-0 z-10 w-40 min-w-40";
+const GOAL_COL = "min-w-20 sm:sticky sm:left-40 sm:z-10 sm:shadow-[inset_-1px_0_0_var(--color-border)]";
+
 export interface CellKey {
   measurableId: string;
   week: PlainDate;
@@ -58,10 +67,10 @@ export function ScorecardTable({
         </caption>
         <thead className="bg-muted/60 text-xs text-muted-foreground">
           <tr>
-            <th scope="col" className="sticky left-0 z-10 min-w-44 bg-muted px-3 py-2 text-left font-medium">
+            <th scope="col" className={cn(MEASURABLE_COL, "bg-muted px-3 py-2 text-left font-medium")}>
               Measurable
             </th>
-            <th scope="col" className="min-w-20 px-2 py-2 text-left font-medium">
+            <th scope="col" className={cn(GOAL_COL, "bg-muted px-2 py-2 text-left font-medium")}>
               Goal
             </th>
             {scorecard.weeks.map((week) => {
@@ -87,11 +96,11 @@ export function ScorecardTable({
         <tbody>
           {scorecard.measurables.map((m) => (
             <tr key={m.id} className="border-t">
-              <th scope="row" className="sticky left-0 z-10 bg-card px-3 py-2 text-left font-normal">
+              <th scope="row" className={cn(MEASURABLE_COL, "bg-card px-3 py-2 text-left font-normal break-words")}>
                 <span className="block font-medium text-foreground">{m.name}</span>
                 <span className="block text-xs text-muted-foreground">{m.owner.name}</span>
               </th>
-              <td className="px-2 py-2 whitespace-nowrap">
+              <td className={cn(GOAL_COL, "bg-card px-2 py-2 whitespace-nowrap")}>
                 <span data-testid={`measurable-goal-${m.id}`} className="font-medium tabular-nums">
                   {goalLabel(m.goal)}
                 </span>{" "}
