@@ -83,13 +83,21 @@ test('E2E-05 scorecard grid shows 5 measurables x 13 weeks with server statuses'
   // Layout (Desktop Chrome, 1280 px, as an editor whose cells carry Make it an Issue flags): the whole
   // 13-week grid fits, so the earliest week is in view on load, and no Goal sits under the pinned
   // Measurable column (the grid used to overflow, auto-scroll right and cover the start of Goal).
-  await expect(scoreCell(page, 'm1', WEEKS[0])).toBeInViewport({ ratio: 1 });
+  // Geometry, not toBeInViewport: a cell hidden under the pinned columns still counts as in the viewport.
+  const grid = page.getByRole('table').locator('xpath=..');
+  const overflow = await grid.evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(overflow, 'the 13-week grid fits without horizontal scrolling').toBeLessThanOrEqual(0);
   for (const m of LEADERSHIP_MEASURABLES) {
     const row = page.getByRole('row').filter({ has: scoreCell(page, m.id, '2026-11-09') });
     const header = await row.getByRole('rowheader').boundingBox();
+    const goalCell = await row.getByRole('cell').filter({ has: page.getByTestId(`measurable-goal-${m.id}`) }).boundingBox();
     const goal = await row.getByTestId(`measurable-goal-${m.id}`).boundingBox();
-    expect(header && goal, `${m.id} boxes`).toBeTruthy();
+    const firstWeek = await scoreCell(page, m.id, WEEKS[0]).boundingBox();
+    expect(header && goalCell && goal && firstWeek, `${m.id} boxes`).toBeTruthy();
     expect(goal!.x, `${m.id} goal is not under the Measurable column`).toBeGreaterThanOrEqual(header!.x + header!.width);
+    expect(firstWeek!.x, `${m.id} ${WEEKS[0]} is not under the pinned columns`).toBeGreaterThanOrEqual(
+      goalCell!.x + goalCell!.width - 1,
+    );
   }
 
   // Exact cells from the spec table.
