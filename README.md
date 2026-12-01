@@ -12,7 +12,7 @@ Open **http://localhost:3000** and pick a seeded user (e.g. *Casey Cho*). For th
 ```
 scripts/verify.sh --strict
 ```
-Unattended: it starts a separate test stack (`docker-compose.test.yml` on top, `APP_ENV=test`, ports 8001/3001/5433), then runs the oracle's self-test; backend lint, mypy and pytest (rules, DB constraints, report, black-box API and WebSocket); frontend lint, typecheck, Vitest and build; the report at 12 dates diffed against the oracle; and Playwright (40 specs, two or more browsers). Needs Docker, `uv` and Node 22; Playwright's Chromium is downloaded if missing. Without Docker, `scripts/native-stack.sh` runs the same stack natively.
+Unattended: it starts a separate test stack (`docker-compose.test.yml` on top, `APP_ENV=test`, ports 8001/3001/5433), then runs the oracle's self-test; backend lint, mypy and pytest (rules, DB constraints, report, black-box API and WebSocket); frontend lint, typecheck, Vitest and build; the report at 12 dates diffed against the oracle; and Playwright (41 specs, two or more browsers). Needs Docker, `uv` and Node 22; Playwright's Chromium is downloaded if missing. Without Docker, `scripts/native-stack.sh` runs the same stack natively.
 
 ## Rules report
 ```
@@ -35,6 +35,7 @@ Prints the starter-README JSON for `APP_NOW` on a freshly seeded database: `--re
 - **INT-8** Another team's resource is 404 (same as missing); a known resource with a forbidden action is 403.
 - **INT-9** Scores can be edited for any of the 13 shown weeks, not future weeks. **INT-10** One rating per attendee, only in Conclude.
 - **INT-11** Starting while a meeting is active returns 409 with its id; the UI joins it.
+- **INT-21** (bonus) Score and priority edits carry the value the user saw; if someone saved first, the server refuses with 409 and the current value (one conditional SQL statement). Clients that omit it keep last-write-wins.
 - **INT-14** CSRF: `SameSite=Lax` + JSON-only writes + exact Origin allowlist. **INT-15/16/17** seed reruns never overwrite edits; re-marking a done To-Do keeps its time; writes assume the clock never runs backwards.
 
 ## Known limitations

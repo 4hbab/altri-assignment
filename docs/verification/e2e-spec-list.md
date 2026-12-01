@@ -5,7 +5,7 @@ This is the full list of end-to-end specs, written so each one can be implemente
 - Test titles must start with the spec ID (e.g. `test('E2E-22 facilitator advances, follower follows', …)`).
 - Requirement IDs refer to [`../requirements.md`](../requirements.md).
 
-**Status:** all E2E-01..34 (incl. 12b, 14b, 25b, 26b) ✅ passing in `scripts/verify.sh --strict` (40 specs); E2E-99 ✅ fails by design, trace committed in `docs/verification/artifacts/`.
+**Status:** all E2E-01..34 (incl. 12b, 14b, 25b, 26b) ✅ passing in `scripts/verify.sh --strict` (40 specs); E2E-35 (BONUS-2) ✅ passing against the local stack, not yet in a `--strict` run; E2E-99 ✅ fails by design, trace committed in `docs/verification/artifacts/`.
 
 **Priorities:**
 - **P0**: required by the brief. The brief requires exactly one spec: **E2E-22**.
@@ -112,6 +112,14 @@ This is the full list of end-to-end specs, written so each one can be implemente
 **E2E-10 · Simultaneous Make it an Issue from two browsers** · P2 · RULE-8
 - Two contexts (u2, u3) on Leadership. Both click Make it an Issue on **m3 / 2026-11-02** (4.5, off track) at the same moment using `Promise.all`.
 - Expect: both browsers end up showing the **same single** Issue "Avg first response, week of Nov 2". The unsolved count goes from 5 to 6, not 7. API-03 is the authoritative concurrency test; this spec only checks the UI.
+
+**E2E-35 · A score saved from a stale view is refused, not overwritten** · P2 · BONUS-2, SC-2, INT-21
+- Two contexts (u3, u2) on Leadership. Both open the editor of **m1 / 2026-11-09** (empty, pending) before either saves.
+- u3 saves **12**: u3's cell shows 12, on_track.
+- u2's editor is still open on the empty value he saw; he saves **9**.
+- Expect: u2 sees a `role="alert"` with the server's message "Someone else changed this score (it is now 12)…"; u2's cell shows **12**, on_track (not 9) within 1.5 s; after a reload both browsers show 12.
+- Then u2 saves 9 from the current view: it is accepted (off_track) and no conflict alert remains.
+- API-55 is the authoritative concurrency test; this spec checks what the user sees.
 
 ## C. Team page: Issues, To-Dos, Rocks
 

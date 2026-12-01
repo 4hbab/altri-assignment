@@ -1,9 +1,10 @@
 /**
- * B. Team page: Scorecard. E2E-05..10 (docs/verification/e2e-spec-list.md).
+ * B. Team page: Scorecard. E2E-05..10, E2E-35 (docs/verification/e2e-spec-list.md).
  * Seed "now" is Wed 2026-11-11 (Chicago): current week Nov 9, last closed week Nov 2.
  */
 import {
   SYNC,
+  alertMessage,
   editScore,
   expect,
   expectLive,
@@ -297,4 +298,58 @@ test('E2E-10 simultaneous Make it an Issue from two browsers yields one Issue', 
   const id = await caseysRow.getAttribute('data-testid');
   expect(id).toMatch(/^issue-row-/);
   await expect(blakesRow).toHaveAttribute('data-testid', id!);
+});
+
+test('E2E-35 a score saved from a stale view is refused, not overwritten (lost-update protection)', async ({
+  meetingPair,
+}) => {
+  const { facilitator: casey, follower: blake } = meetingPair; // u3, u2, separate contexts
+  await gotoTeam(casey, 'team_lead');
+  await gotoTeam(blake, 'team_lead');
+  await expectLive(casey);
+  await expectLive(blake);
+  const label = 'Score for New deals closed, week of Nov 9';
+  const caseysCell = scoreCell(casey, 'm1', '2026-11-09');
+  const blakesCell = scoreCell(blake, 'm1', '2026-11-09');
+  await expect(caseysCell).toHaveAttribute('data-status', 'pending');
+  await expect(blakesCell).toHaveAttribute('data-status', 'pending');
+
+  // Both open the same (empty) cell before either saves.
+  await caseysCell.click();
+  const caseysEditor = casey.getByRole('textbox', { name: label, exact: true });
+  await expect(caseysEditor).toBeVisible();
+  await blakesCell.click();
+  const blakesEditor = blake.getByRole('textbox', { name: label, exact: true });
+  await expect(blakesEditor).toBeVisible();
+
+  // Casey saves first.
+  await caseysEditor.fill('12');
+  await caseysEditor.press('Enter');
+  await expect(caseysCell).toHaveText(scoreText('12'));
+  await expect(caseysCell).toHaveAttribute('data-status', 'on_track');
+
+  // Blake's editor is still open on the empty cell he saw; his save must not overwrite Casey's 12.
+  await expect(blakesEditor).toBeVisible();
+  await blakesEditor.fill('9');
+  await blakesEditor.press('Enter');
+
+  // The server's conflict message is shown, and the cell shows Casey's value (not Blake's 9).
+  await expect(alertMessage(blake, /Someone else changed this score \(it is now 12\)/)).toBeVisible({ timeout: SYNC });
+  await expect(blakesCell).toHaveText(scoreText('12'), { timeout: SYNC });
+  await expect(blakesCell).toHaveAttribute('data-status', 'on_track', { timeout: SYNC });
+  await expect(blakesCell).not.toHaveText(scoreText('9'));
+  // Casey's page never saw Blake's value either.
+  await expect(caseysCell).toHaveText(scoreText('12'));
+
+  // Persisted on the server: still 12 after a reload, in both browsers.
+  await blake.reload();
+  await casey.reload();
+  await expect(scoreCell(blake, 'm1', '2026-11-09')).toHaveText(scoreText('12'));
+  await expect(scoreCell(casey, 'm1', '2026-11-09')).toHaveText(scoreText('12'));
+
+  // Saving again from the now-current view works (the conflict is not sticky).
+  await editScore(blake, 'm1', '2026-11-09', label, '9');
+  await expect(scoreCell(blake, 'm1', '2026-11-09')).toHaveText(scoreText('9'));
+  await expect(scoreCell(blake, 'm1', '2026-11-09')).toHaveAttribute('data-status', 'off_track');
+  await expect(alertMessage(blake, /Someone else changed this score/)).toHaveCount(0);
 });

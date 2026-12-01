@@ -20,13 +20,13 @@ Requirement IDs refer to `docs/requirements.md`. Case IDs (RT, API, DB, E2E) ref
   | 401 | `unauthenticated` | No or invalid session |
   | 403 | `forbidden` | The caller can see the team but this action isn't allowed for their role or position (Observer write, non-facilitator advance, non-attendee rating). Also a cross-origin write: a POST/PUT/PATCH/DELETE whose `Origin` is present and not in `allowed_origins`, or whose `Sec-Fetch-Site` is present and not `same-origin`/`none` (INT-14, API-11d), checked before authentication. |
   | 404 | `not_found` | The resource doesn't exist **or** is in a team the caller can't access (INT-8). The body is identical in both cases. |
-  | 409 | `conflict` | State conflict (meeting already active, stale advance, rating outside Conclude, already solved) |
+  | 409 | `conflict` | State conflict (meeting already active, stale advance, rating outside Conclude, already solved, a stale `expected` score or priority: `details: {"current": …}`, INT-21) |
   | 415 | `unsupported_media_type` | A state-changing request (POST/PUT/PATCH/DELETE) with a `Content-Type` other than `application/json`, or with a body but no `Content-Type` (INT-14). A bodiless request with no `Content-Type` is accepted. Checked before authentication. |
   | 422 | `validation_error` | Invalid input. `details` is a list of `{field, message}` |
 
   Unmatched routes also return the envelope with `not_found` (a global 404 handler).
 
-- **Concurrency**: every state change is safe under concurrent identical requests. Make it an Issue and meeting start: exactly one 201, the rest 200 or 409 (as specified). Advance with the same `from_section`: exactly one 200, the rest 409. Solve: exactly one 200, the rest 409, and the winner's note is kept. Rating: an upsert, one row per (meeting, user). Join: idempotent, one attendee row. None of these may return 500.
+- **Concurrency**: every state change is safe under concurrent identical requests. Make it an Issue and meeting start: exactly one 201, the rest 200 or 409 (as specified). Advance with the same `from_section`: exactly one 200, the rest 409. Solve: exactly one 200, the rest 409, and the winner's note is kept. Rating: an upsert, one row per (meeting, user). Join: idempotent, one attendee row. Score or priority writes with the same `expected`/`expected_priority`: exactly one 200, the rest 409 (INT-21, API-55). None of these may return 500.
 
 ## 2. Domain functions (pure; unit-tested by RT-*)
 
@@ -169,7 +169,7 @@ All routes are under `/api` and need a session unless marked *public*. `{t}` is 
 | Method and path | Body | Response |
 |---|---|---|
 | `GET /api/teams/{t}/scorecard` | | `Scorecard` |
-| `PUT /api/teams/{t}/measurables/{m}/scores/{week}` | `{"value": number \| null}` | 200 `Cell`. `null` clears the score. The week must be a Monday within the 13-week window, else 422. |
+| `PUT /api/teams/{t}/measurables/{m}/scores/{week}` | `{"value": number \| null, "expected"?: number \| null}` | 200 `Cell`. `null` clears the score. The week must be a Monday within the 13-week window, else 422. `expected` (optional, INT-21): the score the client saw, same rules as `value`, `null` = empty cell. If present and the stored score differs (numeric comparison), **409** `conflict`, `details: {"current": Cell}`, nothing written. Absent: last write wins. |
 | `POST /api/teams/{t}/measurables/{m}/scores/{week}/issue` | | **201** `Issue` (created) or **200** `Issue` (existing unsolved one). The week must be a Monday within the 13-week window and the cell must be off_track, else 422 (API-06). |
 
 ```
@@ -186,7 +186,7 @@ Cell      = {"measurable_id","week_start": date, "value": number|null, "status":
 | `GET /api/teams/{t}/issues?status=unsolved` (default) | | `[Issue]` in **Issue order** (RULE-6) |
 | `GET /api/teams/{t}/issues?status=solved` | | `[Issue]`, most recently solved first (ties: id ascending) |
 | `POST /api/teams/{t}/issues` | `{"title", "priority"?: 1..5\|null}` | 201 `Issue`; the owner is the caller (any other field → 422) |
-| `PATCH /api/teams/{t}/issues/{i}` | `{"priority": 1..5\|null}` | 200 `Issue`. A solved Issue → 409 (its priority is history). |
+| `PATCH /api/teams/{t}/issues/{i}` | `{"priority": 1..5\|null, "expected_priority"?: 1..5\|null}` | 200 `Issue`. A solved Issue → 409 (its priority is history; `details: null`). `expected_priority` (optional, INT-21): the priority the client saw; if present and the stored one differs, **409** `conflict`, `details: {"current": Issue}`, nothing written. Absent: last write wins. |
 | `POST /api/teams/{t}/issues/{i}/solve` | `{"note"}` (non-blank) | 200 `Issue`. Already solved → 409 |
 | `POST /api/teams/{t}/issues/{i}/todos` | `{"title", "owner_id"}` | 201 `Todo`: due = today + 7, `source_issue` = this Issue. Allowed on solved Issues. |
 
@@ -292,14 +292,14 @@ The header is a `banner` landmark and shows the signed-in user's name, `team-swi
 |---|---|
 | Goal | `measurable-goal-{id}` with text exactly **"≥ {value}"**, **"≤ {value}"**, **"{min}–{max}"** (en dash) or **"= {value}"**. Numbers use JavaScript's default formatting (`3.0` shows as `3`). |
 | Make it an Issue result | A `role="status"` message: **"Issue created: {title}"** for a new Issue, or **"Existing Issue: {title}"** when the open one is returned. That row also gets `data-highlighted="true"`. |
-| Errors | A server refusal (409/422/403) is shown in a `role="alert"` element with the server's message, and any optimistic change is rolled back. |
+| Errors | A server refusal (409/422/403) is shown in a `role="alert"` element with the server's message, and any optimistic change is rolled back. A stale score or priority (409, INT-21) then shows the server's current value (E2E-35). |
 | Scorecard grid | A `table`: one `columnheader` per week named **"{Mon D}"** (e.g. "Aug 17" … "Nov 9"), one `row` per Measurable showing name, owner, goal and unit. In the meeting Scorecard section, the last closed week's column header has `aria-current="date"`. |
 | Dates | Displayed as **"{Mon D}"** (e.g. due "Nov 18"); year and time of day are optional extras. |
 | Connection | `connection-status` is rendered on both the team page and the meeting page. |
-| Score cell editor | Activated by clicking anywhere in the cell except the Make it an Issue button. A textbox labelled **"Score for {Measurable name}, week of {Mon D}"**. Enter saves, Escape cancels. |
+| Score cell editor | Activated by clicking anywhere in the cell except the Make it an Issue button. A textbox labelled **"Score for {Measurable name}, week of {Mon D}"**. Enter saves, Escape cancels. A save sends the value the cell showed when editing started as `expected` (INT-21). |
 | Make it an Issue | A button in or next to an off-track cell, testid `make-issue-{m}-{week}`, named **"Make it an Issue: {Measurable name}, week of {Mon D}"** (starts with "Make it an Issue") |
 | Create Issue | Textbox **"Issue title"**, select **"Priority"** (options "None", 1–5), button **"Add issue"**. Empty title shows **"Title is required"**. Inputs never truncate (no `maxlength` below the server limit); an over-long title shows a message containing **"200 characters"**. |
-| Issue priority | Per row, a select labelled **"Priority"** (options "None", 1–5) |
+| Issue priority | Per row, a select labelled **"Priority"** (options "None", 1–5). A change sends the priority shown before it as `expected_priority` (INT-21). |
 | Solve | Row button **"Solve"** opens a dialog with textbox **"Resolution note"** and button **"Solve issue"**. An empty note shows **"A note is required"**. An open dialog stays open (with its text) even if a real-time update removes the row; submitting then shows the server's 409 message in `role="alert"` (E2E-14b). |
 | Solved view | Button **"Solved issues"** shows `solved-issues-list`; its rows reuse `issue-row-{id}` and follow the API order (most recently solved first) |
 | Add To-Do | Row button **"Add To-Do"** opens a dialog with textbox **"To-Do title"**, select **"Owner"** (one option per owner candidate, labelled by name), and button **"Create To-Do"** |

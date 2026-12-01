@@ -20,8 +20,9 @@ export const api = {
 
   // Scorecard
   scorecard: (t: Id) => get<Scorecard>(p`/api/teams/${t}/scorecard`),
-  putScore: async (t: Id, m: Id, week: PlainDate, value: number | null) =>
-    (await apiRequest<Cell>("PUT", p`/api/teams/${t}/measurables/${m}/scores/${week}`, { value })).data,
+  /** `expected` (optional): the score the user was looking at; a different stored score is a 409 (INT-21). */
+  putScore: async (t: Id, m: Id, week: PlainDate, body: { value: number | null; expected?: number | null }) =>
+    (await apiRequest<Cell>("PUT", p`/api/teams/${t}/measurables/${m}/scores/${week}`, body)).data,
   /** 201 = a new Issue was created, 200 = the existing unsolved Issue was returned. */
   makeIssue: async (t: Id, m: Id, week: PlainDate) => {
     const res = await apiRequest<Issue>("POST", p`/api/teams/${t}/measurables/${m}/scores/${week}/issue`);
@@ -32,8 +33,9 @@ export const api = {
   issues: (t: Id, status: IssueListStatus) => get<Issue[]>(p`/api/teams/${t}/issues?status=` + status),
   createIssue: async (t: Id, title: string, priority: number | null) =>
     (await apiRequest<Issue>("POST", p`/api/teams/${t}/issues`, { title, priority })).data,
-  setPriority: async (t: Id, i: Id, priority: number | null) =>
-    (await apiRequest<Issue>("PATCH", p`/api/teams/${t}/issues/${i}`, { priority })).data,
+  /** `expected`: the priority the user was looking at; a different stored priority is a 409 (INT-21). */
+  setPriority: async (t: Id, i: Id, priority: number | null, expected: number | null) =>
+    (await apiRequest<Issue>("PATCH", p`/api/teams/${t}/issues/${i}`, { priority, expected_priority: expected })).data,
   solveIssue: async (t: Id, i: Id, note: string) =>
     (await apiRequest<Issue>("POST", p`/api/teams/${t}/issues/${i}/solve`, { note })).data,
   addTodo: async (t: Id, i: Id, title: string, ownerId: Id) =>

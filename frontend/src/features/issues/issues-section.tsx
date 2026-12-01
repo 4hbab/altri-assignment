@@ -33,8 +33,8 @@ export function IssuesSection() {
     issue,
     canWrite,
     highlighted: outcome?.issue.id === issue.id,
-    onPriority: (priority: number | null) =>
-      setPriority.mutateAsync({ issueId: issue.id, priority }).catch(() => undefined),
+    onPriority: (priority: number | null, expected: number | null) =>
+      setPriority.mutateAsync({ issueId: issue.id, priority, expected }).catch(() => undefined),
     onSolve: () => setSolveTarget(issue),
     onAddTodo: () => setTodoTarget(issue),
   });

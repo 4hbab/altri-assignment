@@ -12,6 +12,7 @@ import type { PlainDate, Status } from "@/lib/api/types";
 import { weekLabel } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
+import { cellValue } from "./expected-score";
 import { parseScoreInput } from "./parse-score";
 import { ScorecardTable, type CellKey } from "./scorecard-table";
 import { useMakeIssue, useScorecard, useUpdateScore } from "./use-scorecard";
@@ -26,10 +27,16 @@ export function ScorecardSection({ highlightWeek }: { highlightWeek?: PlainDate 
   const updateScore = useUpdateScore(teamId);
   const makeIssue = useMakeIssue(teamId);
   const { outcome, setOutcome } = useIssueHighlight();
-  const [editing, setEditing] = useState<CellKey | null>(null);
+  // The open editor, with the value the cell showed when editing started: the save sends it as
+  // `expected`, so a score someone else saved meanwhile is refused (409), not overwritten (INT-21).
+  const [editing, setEditing] = useState<(CellKey & { seen: number | null }) | null>(null);
   const [inputError, setInputError] = useState<string | null>(null);
 
   const save = (key: CellKey, raw: string) => {
+    const seen =
+      editing?.measurableId === key.measurableId && editing.week === key.week
+        ? editing.seen
+        : cellValue(scorecard.data, key);
     setEditing(null);
     const parsed = parseScoreInput(raw);
     if (!parsed.ok) {
@@ -37,7 +44,7 @@ export function ScorecardSection({ highlightWeek }: { highlightWeek?: PlainDate 
       return;
     }
     setInputError(null);
-    updateScore.mutate({ ...key, value: parsed.value });
+    updateScore.mutate({ ...key, value: parsed.value, seen });
   };
 
   const error =
@@ -89,7 +96,7 @@ export function ScorecardSection({ highlightWeek }: { highlightWeek?: PlainDate 
             editing={editing}
             pendingIssueKey={makeIssue.isPending ? (makeIssue.variables ?? null) : null}
             onStartEdit={(key) => {
-              setEditing(key);
+              setEditing({ ...key, seen: cellValue(data, key) });
             }}
             onSave={save}
             onCancel={() => setEditing(null)}

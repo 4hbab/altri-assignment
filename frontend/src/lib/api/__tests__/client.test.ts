@@ -3,7 +3,7 @@
  * and parsing of the error envelope (docs/contracts.md section 1).
  */
 import { describe, expect, it } from "vitest";
-import { ApiError, apiPath, apiRequest, errorMessage, type FetchLike } from "../client";
+import { ApiError, apiPath, apiRequest, errorMessage, staleCurrent, type FetchLike } from "../client";
 
 function recorder(response: Response): { fetch: FetchLike; calls: Array<{ url: string; init: RequestInit }> } {
   const calls: Array<{ url: string; init: RequestInit }> = [];
@@ -113,5 +113,28 @@ describe("apiPath", () => {
   it("still encodes look-alike segments that are not exactly '.' or '..'", () => {
     expect(apiPath`/api/teams/${"..."}/issues/${"../me"}`).toBe("/api/teams/.../issues/..%2Fme");
     expect(apiPath`/api/teams/${"%2e%2e"}`).toBe("/api/teams/%252e%252e");
+  });
+});
+
+describe("staleCurrent (BONUS-2, INT-21)", () => {
+  const cell = { measurable_id: "m1", week_start: "2026-11-02", value: 12, status: "on_track" };
+
+  it("FE-40 returns the server's current value from a stale-write 409", async () => {
+    const r = recorder(
+      json(409, { error: { code: "conflict", message: "Someone else changed this score", details: { current: cell } } }),
+    );
+    const error = await apiRequest("PUT", "/api/teams/t/measurables/m1/scores/2026-11-02", { value: 1 }, r.fetch).catch(
+      (e: unknown) => e,
+    );
+    expect(staleCurrent(error)).toEqual(cell);
+    expect(errorMessage(error)).toBe("Someone else changed this score");
+  });
+
+  it("FE-41 is null for any other error, including INT-20's solved-Issue 409", () => {
+    expect(staleCurrent(new ApiError(409, "conflict", "This Issue is solved; its priority can no longer change"))).toBeNull();
+    expect(staleCurrent(new ApiError(409, "conflict", "x", { meeting_id: "mt1" }))).toBeNull();
+    expect(staleCurrent(new ApiError(422, "validation_error", "x", { current: cell }))).toBeNull();
+    expect(staleCurrent(new ApiError(409, "conflict", "x", { current: null }))).toBeNull();
+    expect(staleCurrent(new Error("boom"))).toBeNull();
   });
 });

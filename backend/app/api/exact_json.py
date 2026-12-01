@@ -68,3 +68,11 @@ class ExactJSONResponse(JSONResponse):
 def exact_response(model: BaseModel, status_code: int = 200) -> ExactJSONResponse:
     """`model` as JSON with its Decimal fields written exactly (see the module docstring)."""
     return ExactJSONResponse(model.model_dump(mode="python"), status_code=status_code)
+
+
+def exact_error_response(status_code: int, code: str, message: str, details: Any) -> ExactJSONResponse:
+    """The error envelope (app/errors.py, contracts.md section 1) for `details` that carry Decimals, which
+    the generic handler would turn into floats (e.g. a stale score's current cell, INT-21)."""
+    return ExactJSONResponse(
+        {"error": {"code": code, "message": message, "details": details}}, status_code=status_code
+    )

@@ -48,6 +48,19 @@ export function isUnauthenticated(error: unknown): boolean {
   return isApiError(error) && error.status === 401;
 }
 
+/**
+ * The server's current value from a stale-write 409 (BONUS-2, INT-21): `details.current` (a Cell
+ * for a score, an Issue for a priority). Null for every other error, including INT-20's 409 for a
+ * solved Issue, whose details are null.
+ */
+export function staleCurrent<T>(error: unknown): T | null {
+  if (!isApiError(error) || error.status !== 409 || typeof error.details !== "object" || error.details === null) {
+    return null;
+  }
+  const current = (error.details as { current?: unknown }).current;
+  return typeof current === "object" && current !== null ? (current as T) : null;
+}
+
 /** The text to show for a failed action: the server's message, plus any distinct field messages. */
 export function errorMessage(error: unknown): string {
   if (isApiError(error)) {

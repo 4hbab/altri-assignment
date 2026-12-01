@@ -3,9 +3,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useIssueHighlight } from "@/features/issues/issue-highlight";
+import { staleCurrent } from "@/lib/api/client";
 import { api } from "@/lib/api/endpoints";
 import { queryKeys } from "@/lib/api/query-keys";
 import type { Cell, Id, PlainDate, Scorecard } from "@/lib/api/types";
+
+import { scoreWriteBody } from "./expected-score";
 
 export function useScorecard(teamId: Id) {
   return useQuery({ queryKey: queryKeys.scorecard(teamId), queryFn: () => api.scorecard(teamId) });
@@ -15,6 +18,8 @@ export interface ScoreEdit {
   measurableId: Id;
   week: PlainDate;
   value: number | null;
+  /** The value the cell showed when the user started editing (null = empty), sent as `expected`. */
+  seen: number | null;
 }
 
 function replaceCell(scorecard: Scorecard, edit: { measurableId: Id; week: PlainDate }, update: (c: Cell) => Cell): Scorecard {
@@ -30,21 +35,28 @@ function replaceCell(scorecard: Scorecard, edit: { measurableId: Id; week: Plain
 
 /**
  * Save a score (SC-2). The typed value shows at once; the status stays the server's until the
- * response arrives with the recomputed one. A refusal restores the previous cell.
+ * response arrives with the recomputed one. A refusal restores the previous cell; a stale-write
+ * 409 (someone else saved first, INT-21) shows the server's current cell instead, and the refetch
+ * confirms it.
  */
 export function useUpdateScore(teamId: Id) {
   const queryClient = useQueryClient();
   const key = queryKeys.scorecard(teamId);
   return useMutation({
-    mutationFn: (edit: ScoreEdit) => api.putScore(teamId, edit.measurableId, edit.week, edit.value),
+    mutationFn: (edit: ScoreEdit) =>
+      api.putScore(teamId, edit.measurableId, edit.week, scoreWriteBody(edit.value, edit.seen)),
     onMutate: async (edit) => {
       await queryClient.cancelQueries({ queryKey: key });
       const previous = queryClient.getQueryData<Scorecard>(key);
       if (previous) queryClient.setQueryData<Scorecard>(key, replaceCell(previous, edit, (c) => ({ ...c, value: edit.value })));
       return { previous };
     },
-    onError: (_error, _edit, context) => {
+    onError: (error, edit, context) => {
       if (context?.previous) queryClient.setQueryData(key, context.previous);
+      const current = staleCurrent<Cell>(error);
+      if (current) {
+        queryClient.setQueryData<Scorecard>(key, (sc) => (sc ? replaceCell(sc, edit, () => current) : sc));
+      }
     },
     onSuccess: (cell, edit) => {
       queryClient.setQueryData<Scorecard>(key, (current) => (current ? replaceCell(current, edit, () => cell) : current));

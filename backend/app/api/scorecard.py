@@ -1,5 +1,5 @@
-"""Scorecard: the grid, score edits and Make it an Issue (SC-1..3, RULE-1, RULE-8, INT-9; contracts.md
-section 4, "Scorecard").
+"""Scorecard: the grid, score edits and Make it an Issue (SC-1..3, RULE-1, RULE-8, INT-9, BONUS-2/INT-21;
+contracts.md section 4, "Scorecard").
 
 Every route follows the check order of app/api/deps.py: team 404 -> Measurable 404 -> Observer 403 ->
 week and body 422 -> state. The `{week}` path parameter is a plain string parsed after the role check, so
@@ -21,7 +21,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from fastapi import APIRouter, Request, Response
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from .. import clock
@@ -33,7 +33,7 @@ from ..queries import exact, goal_of
 from . import views
 from .body import RawBody, json_body, parse_body
 from .deps import DB, TeamCtx, get_in_team, require_writer
-from .exact_json import exact_response
+from .exact_json import decimal_text, exact_error_response, exact_response
 from .schemas import CellOut, IssueOut, JsonNumber, ScorecardOut, StrictBody, error_responses
 from .writes import new_id, publish
 
@@ -43,9 +43,16 @@ ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 class ScoreIn(StrictBody):
-    """`value`: a finite JSON number, |value| < 10^12, at most 4 decimal places; `null` clears the score."""
+    """`value`: a finite JSON number, |value| < 10^12, at most 4 decimal places; `null` clears the score.
+    `expected` (optional, BONUS-2, INT-21): the score the client last saw, same rules as `value`; `null`
+    means an empty cell. When present, the write applies only if the stored score still equals it."""
 
     value: JsonNumber | None
+    expected: JsonNumber | None = None
+
+    def has_expected(self) -> bool:
+        """True when the client sent `expected` at all (an explicit `null` included)."""
+        return "expected" in self.model_fields_set
 
 
 def parse_date(raw: str) -> date:
@@ -108,34 +115,101 @@ def get_scorecard(ctx: TeamCtx, db: DB) -> Response:
     summary="Set or clear a score",
     response_model=CellOut,
     openapi_extra=json_body(ScoreIn),
-    responses=error_responses(401, 403, 404, 413, 415, 422),
+    responses=error_responses(401, 403, 404, 409, 413, 415, 422),
 )
 def put_score(
     request: Request, ctx: TeamCtx, db: DB, raw: RawBody, measurable_id: str, week: str
 ) -> Response:
-    """Last write wins (SC-2). `{week}` must be a Monday within the 13 weeks shown, not in the future
-    (INT-9); `null` clears the cell. Returns the cell with its recomputed status."""
+    """Without `expected`: last write wins (SC-2). With `expected` (BONUS-2, INT-21): the write applies
+    only if the stored score still equals it (`null` = empty cell), else 409 `conflict` with the current
+    cell in `details.current` and nothing written. `{week}` must be a Monday within the 13 weeks shown,
+    not in the future (INT-9); `value: null` clears the cell. Returns the cell with its recomputed status."""
     measurable = get_in_team(db, Measurable, ctx.team_id, measurable_id)
     require_writer(ctx)
     now = clock.now(db)
     week_start = parse_week(week, now)
     body = parse_body(ScoreIn, raw)
-    value = body.value
+    goal = goal_of(measurable.goal_type, measurable.goal_value, measurable.goal_min, measurable.goal_max)
 
-    if value is None:
-        db.execute(delete(Score).where(Score.measurable_id == measurable.id, Score.week_start == week_start))
+    if body.has_expected():
+        applied = write_score_if_unchanged(db, measurable.id, week_start, body.value, body.expected)
     else:
-        stmt = insert(Score).values(measurable_id=measurable.id, week_start=week_start, value=value)
-        db.execute(
-            stmt.on_conflict_do_update(
-                index_elements=[Score.measurable_id, Score.week_start], set_={"value": stmt.excluded.value}
-            )
-        )
+        write_score(db, measurable.id, week_start, body.value)
+        applied = True
     stored = stored_score(db, measurable.id, week_start)
+    if not applied:
+        db.rollback()  # nothing was written; nothing is published
+        return stale_score_response(views.cell_out(measurable.id, goal, week_start, stored, now))
     db.commit()
     publish(request, ctx.team_id, ["scorecard"])
-    goal = goal_of(measurable.goal_type, measurable.goal_value, measurable.goal_min, measurable.goal_max)
     return exact_response(views.cell_out(measurable.id, goal, week_start, stored, now))
+
+
+def write_score(db: DB, measurable_id: str, week: date, value: Decimal | None) -> None:
+    """Last write wins (SC-2): upsert, or delete for `None`."""
+    key = (Score.measurable_id == measurable_id, Score.week_start == week)
+    if value is None:
+        db.execute(delete(Score).where(*key))
+        return
+    stmt = insert(Score).values(measurable_id=measurable_id, week_start=week, value=value)
+    db.execute(
+        stmt.on_conflict_do_update(
+            index_elements=[Score.measurable_id, Score.week_start], set_={"value": stmt.excluded.value}
+        )
+    )
+
+
+def write_score_if_unchanged(
+    db: DB, measurable_id: str, week: date, value: Decimal | None, expected: Decimal | None
+) -> bool:
+    """Compare-and-set (BONUS-2, INT-21) in ONE conditional statement, so there is no window between the
+    comparison and the write; True if the stored score equalled `expected` (None = no row) and `value` is
+    now stored (None = no row).
+
+    - expected set:  `UPDATE ... WHERE value = :expected` / `DELETE ... WHERE value = :expected`. A
+      concurrent writer that saw the same value waits for the winner's row lock, then re-checks the
+      condition against the committed row (READ COMMITTED) and matches nothing.
+    - expected None, value set: `INSERT ... ON CONFLICT DO NOTHING`; a concurrent insert of the same
+      cell waits on the winner's index entry and then does nothing.
+    - expected None, value None: nothing to write; it applies iff the cell is empty. The request writes
+      nothing, so its read is its linearization point: no update can be lost.
+    Values compare as numerics (3 = 3.0 = 3.0000)."""
+    key = (Score.measurable_id == measurable_id, Score.week_start == week)
+    if expected is None:
+        if value is None:
+            return stored_score(db, measurable_id, week) is None
+        inserted = db.execute(
+            insert(Score)
+            .values(measurable_id=measurable_id, week_start=week, value=value)
+            .on_conflict_do_nothing(index_elements=[Score.measurable_id, Score.week_start])
+            .returning(Score.measurable_id)
+        ).first()
+        return inserted is not None
+    if value is None:
+        changed = db.execute(
+            delete(Score).where(*key, Score.value == expected).returning(Score.measurable_id)
+        )
+    else:
+        changed = db.execute(
+            update(Score)
+            .where(*key, Score.value == expected)
+            .values(value=value)
+            .returning(Score.measurable_id)
+            .execution_options(synchronize_session=False)
+        )
+    return changed.first() is not None
+
+
+def stale_score_response(current: CellOut) -> Response:
+    """409 for a score write whose `expected` no longer matches (INT-21): the error envelope with the
+    current cell (exact numbers) in `details.current`, so the client can show what is stored now."""
+    shown = "empty" if current.value is None else decimal_text(current.value).removesuffix(".0")
+    return exact_error_response(
+        409,
+        "conflict",
+        f"Someone else changed this score (it is now {shown}); your value was not saved",
+        {"current": current.model_dump(mode="python")},
+    )
 
 
 @router.post(

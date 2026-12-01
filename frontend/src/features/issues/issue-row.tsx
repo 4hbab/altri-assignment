@@ -25,8 +25,8 @@ export function IssueRow({
   issue: Issue;
   canWrite: boolean;
   highlighted: boolean;
-  /** Save a priority; returns when the request has finished either way. */
-  onPriority: (priority: number | null) => Promise<unknown>;
+  /** Save a priority, naming the one the user saw (INT-21); returns when the request has finished either way. */
+  onPriority: (priority: number | null, expected: number | null) => Promise<unknown>;
   onSolve: () => void;
   onAddTodo: () => void;
 }) {
@@ -55,8 +55,9 @@ export function IssueRow({
               ariaLabel="Priority"
               value={priority.shown}
               onChange={(value) => {
+                const seen = priority.shown;
                 priority.begin(value);
-                void onPriority(value).finally(priority.settle);
+                void onPriority(value, seen).finally(priority.settle);
               }}
               className="h-8 w-[5.5rem] px-2 pr-6"
             />

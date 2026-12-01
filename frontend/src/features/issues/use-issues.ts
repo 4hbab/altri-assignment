@@ -28,14 +28,16 @@ export function useCreateIssue(teamId: Id) {
 /**
  * Change an Issue's priority (IS-4). The row's select shows the new value at once (usePendingValue
  * in the row, and the cached Issue here) and a refusal rolls both back; the list order always
- * comes from the server's refetch, never from the client.
+ * comes from the server's refetch, never from the client. `expected` is the priority the row showed
+ * when the user changed it: if someone else changed it meanwhile the server answers 409 (INT-21)
+ * and the refetch shows their value.
  */
 export function useSetPriority(teamId: Id) {
   const queryClient = useQueryClient();
   const key = queryKeys.issues(teamId, "unsolved");
   return useMutation({
-    mutationFn: ({ issueId, priority }: { issueId: Id; priority: number | null }) =>
-      api.setPriority(teamId, issueId, priority),
+    mutationFn: ({ issueId, priority, expected }: { issueId: Id; priority: number | null; expected: number | null }) =>
+      api.setPriority(teamId, issueId, priority, expected),
     onMutate: async ({ issueId, priority }) => {
       await queryClient.cancelQueries({ queryKey: key });
       const previous = queryClient.getQueryData<Issue[]>(key);

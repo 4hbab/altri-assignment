@@ -21,7 +21,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query, Request
 from pydantic import Field
-from sqlalchemy import insert, update
+from sqlalchemy import insert, select, update
 
 from .. import clock
 from ..domain.time import today
@@ -39,6 +39,7 @@ TODO_DUE_DAYS = 7  # IS-6: a To-Do is due 7 days after the company-TZ day it was
 
 Priority = Annotated[int, Field(ge=1, le=5)]
 ISSUE_STATUSES = ("unsolved", "solved")
+SOLVED_PRIORITY_MESSAGE = "This Issue is solved; its priority can no longer change"
 
 
 class IssueCreate(StrictBody):
@@ -49,9 +50,15 @@ class IssueCreate(StrictBody):
 
 
 class PriorityIn(StrictBody):
-    """IS-4: 1..5, or null to clear."""
+    """IS-4: 1..5, or null to clear. `expected_priority` (optional, BONUS-2, INT-21): the priority the client
+    last saw, same rules (`null` = none); when present the change applies only if it still matches."""
 
     priority: Priority | None
+    expected_priority: Priority | None = None
+
+    def has_expected(self) -> bool:
+        """True when the client sent `expected_priority` at all (an explicit `null` included)."""
+        return "expected_priority" in self.model_fields_set
 
 
 class SolveIn(StrictBody):
@@ -128,20 +135,35 @@ def create_issue(request: Request, ctx: TeamCtx, db: DB, raw: RawBody) -> IssueO
 def set_priority(request: Request, ctx: TeamCtx, db: DB, raw: RawBody, issue_id: str) -> IssueOut:
     """IS-4: `{"priority": 1..5 | null}` on an unsolved Issue; the unsolved list reorders by RULE-6. A solved
     Issue has left the list, so its priority is history: 409 (a conditional update, so a solve racing this
-    change wins cleanly)."""
+    change wins cleanly). With `expected_priority` (BONUS-2, INT-21) the change also requires the stored
+    priority to still equal it (`null` = none), in the same conditional update; otherwise 409 with the
+    current Issue in `details.current`. Without it, last write wins."""
     issue = get_in_team(db, Issue, ctx.team_id, issue_id)
     require_writer(ctx)
     body = parse_body(PriorityIn, raw)
+    conditions = [Issue.team_id == ctx.team_id, Issue.id == issue.id, Issue.solved_at.is_(None)]
+    if body.has_expected():
+        conditions.append(Issue.priority.is_not_distinct_from(body.expected_priority))
     changed = db.execute(
         update(Issue)
-        .where(Issue.team_id == ctx.team_id, Issue.id == issue.id, Issue.solved_at.is_(None))
+        .where(*conditions)
         .values(priority=body.priority)
         .returning(Issue.id)
         .execution_options(synchronize_session=False)
     ).scalar_one_or_none()
     if changed is None:
-        db.rollback()
-        raise conflict("This Issue is solved; its priority can no longer change")
+        issue_key = issue.id
+        db.rollback()  # nothing was written; nothing is published
+        # Which condition failed decides the message; the stored row says whether it is solved (INT-20).
+        solved = db.execute(select(Issue.solved_at).where(Issue.id == issue_key)).scalar_one() is not None
+        if solved:
+            raise conflict(SOLVED_PRIORITY_MESSAGE)
+        current = views.one_issue(db, ctx.team_id, issue_key, clock.now(db))
+        shown = "no priority" if current.priority is None else f"priority {current.priority}"
+        raise conflict(
+            f"Someone else changed this Issue's priority (it now has {shown}); your change was not saved",
+            {"current": current.model_dump(mode="json")},
+        )
     db.commit()
     publish(request, ctx.team_id, ["issues"])
     return views.one_issue(db, ctx.team_id, issue.id, clock.now(db))
