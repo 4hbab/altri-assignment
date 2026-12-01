@@ -80,6 +80,18 @@ test('E2E-05 scorecard grid shows 5 measurables x 13 weeks with server statuses'
   }
   await expect(page.getByTestId(/^measurable-goal-/)).toHaveCount(5);
 
+  // Layout (Desktop Chrome, 1280 px, as an editor whose cells carry Make it an Issue flags): the whole
+  // 13-week grid fits, so the earliest week is in view on load, and no Goal sits under the pinned
+  // Measurable column (the grid used to overflow, auto-scroll right and cover the start of Goal).
+  await expect(scoreCell(page, 'm1', WEEKS[0])).toBeInViewport({ ratio: 1 });
+  for (const m of LEADERSHIP_MEASURABLES) {
+    const row = page.getByRole('row').filter({ has: scoreCell(page, m.id, '2026-11-09') });
+    const header = await row.getByRole('rowheader').boundingBox();
+    const goal = await row.getByTestId(`measurable-goal-${m.id}`).boundingBox();
+    expect(header && goal, `${m.id} boxes`).toBeTruthy();
+    expect(goal!.x, `${m.id} goal is not under the Measurable column`).toBeGreaterThanOrEqual(header!.x + header!.width);
+  }
+
   // Exact cells from the spec table.
   const cases: Array<{ m: string; week: string; score: string | null; status: string }> = [
     { m: 'm1', week: '2026-11-02', score: '8', status: 'off_track' }, // below 10

@@ -79,6 +79,7 @@ This is the full list of end-to-end specs, written so each one can be implemente
 **E2E-05 · Scorecard grid and statuses** · P1 · SC-1, RULE-1
 - As u2 on Leadership.
 - Expect 5 Measurable rows (m1–m5) × 13 week columns, **Aug 17 … Nov 9**. Each row shows owner, goal and unit.
+- Layout at the 1280 px desktop viewport: the Aug 17 column is fully in view on load, and no Goal is covered by the pinned Measurable column.
 
 | Cell | Score | `data-status` | Why |
 |---|---|---|---|

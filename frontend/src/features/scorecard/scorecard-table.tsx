@@ -9,12 +9,13 @@ import { cn } from "@/lib/utils";
 import { ScoreCell } from "./score-cell";
 
 /**
- * The label columns stay put while the weeks scroll under them. Measurable has a fixed width so Goal
- * can be pinned right next to it (left-40 = its width); otherwise scrolling slid Goal under Measurable.
+ * The label columns stay put while the weeks scroll under them. Measurable has a fixed width (long
+ * words wrap anywhere, so a name can't widen it) so Goal can be pinned right next to it (left-40 = its
+ * width); otherwise scrolling slid Goal under Measurable.
  * Goal is pinned from `sm` up only: on a phone the two together would leave no room for the weeks.
  * The inset shadow is Goal's right edge (a collapsed border does not travel with a sticky cell).
  */
-const MEASURABLE_COL = "sticky left-0 z-10 w-40 min-w-40";
+const MEASURABLE_COL = "sticky left-0 z-10 w-40 max-w-40 min-w-40";
 const GOAL_COL = "min-w-20 sm:sticky sm:left-40 sm:z-10 sm:shadow-[inset_-1px_0_0_var(--color-border)]";
 
 export interface CellKey {
@@ -51,8 +52,9 @@ export function ScorecardTable({
   const same = (a: CellKey | null, m: Measurable, week: PlainDate) => a?.measurableId === m.id && a.week === week;
 
   // The weeks that matter (the last closed one and the current one) are the last two columns: when the
-  // grid is wider than its box, open it scrolled to the right end so they are visible without scrolling
-  // (the Measurable column is sticky). Again whenever the window moves to a new week.
+  // grid is wider than its box (below desktop width), open it scrolled to the right end so they are
+  // visible without scrolling (the label columns are pinned). Again whenever the window moves to a new week.
+  // The scroll padding matches the pinned columns, so a focused cell is scrolled out from under them.
   const scroller = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -60,7 +62,7 @@ export function ScorecardTable({
   }, [scorecard.current_week]);
 
   return (
-    <div ref={scroller} className="overflow-x-auto rounded-lg border">
+    <div ref={scroller} className="scroll-pl-40 overflow-x-auto rounded-lg border sm:scroll-pl-64">
       <table className="w-full border-collapse text-sm">
         <caption className="sr-only">
           Scorecard: weekly scores for the last 13 weeks, with each Measurable&apos;s owner, goal and unit
@@ -96,7 +98,7 @@ export function ScorecardTable({
         <tbody>
           {scorecard.measurables.map((m) => (
             <tr key={m.id} className="border-t">
-              <th scope="row" className={cn(MEASURABLE_COL, "bg-card px-3 py-2 text-left font-normal break-words")}>
+              <th scope="row" className={cn(MEASURABLE_COL, "bg-card px-3 py-2 text-left font-normal [overflow-wrap:anywhere]")}>
                 <span className="block font-medium text-foreground">{m.name}</span>
                 <span className="block text-xs text-muted-foreground">{m.owner.name}</span>
               </th>
