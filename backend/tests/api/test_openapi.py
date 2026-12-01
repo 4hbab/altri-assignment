@@ -93,6 +93,26 @@ def test_API_25_make_issue_documents_its_409(anon: httpx.Client) -> None:
     assert "409" in op["responses"], sorted(op["responses"])
 
 
+@pytest.mark.parametrize(("schema", "field"), [("ScoreIn", "expected"), ("PriorityIn", "expected_priority")])
+def test_API_25_expected_fields_document_absent_not_null(anon: httpx.Client, schema: str, field: str) -> None:
+    """INT-21: an absent `expected` / `expected_priority` (last write wins) differs from an explicit `null`
+    ("I saw an empty cell / no priority"), so the schema must not claim a `null` default."""
+    doc = anon.get("/openapi.json").json()
+    body = doc["components"]["schemas"][schema]
+    prop = body["properties"][field]
+    assert "default" not in prop, prop
+    assert field not in body.get("required", []), body.get("required")
+    assert "INT-21" in prop.get("description", ""), prop
+    assert {"type": "null"} in prop["anyOf"], prop
+
+
+def test_API_25_score_and_priority_writes_document_their_409(anon: httpx.Client) -> None:
+    doc = anon.get("/openapi.json").json()
+    put = doc["paths"]["/api/teams/{team_id}/measurables/{measurable_id}/scores/{week}"]["put"]
+    patch = doc["paths"]["/api/teams/{team_id}/issues/{issue_id}"]["patch"]
+    assert "409" in put["responses"] and "409" in patch["responses"]
+
+
 def test_API_25_interactive_docs_are_served(anon: httpx.Client) -> None:
     r = anon.get("/docs")
     assert r.status_code == 200

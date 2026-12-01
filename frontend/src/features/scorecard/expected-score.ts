@@ -17,7 +17,9 @@ export interface ScoreWriteBody {
   expected?: number | null;
 }
 
-export function scoreWriteBody(value: number | null, seen: number | null): ScoreWriteBody {
+/** `seen` undefined = the editor's starting value is unknown: no `expected` (never guessed from the cache). */
+export function scoreWriteBody(value: number | null, seen: number | null | undefined): ScoreWriteBody {
+  if (seen === undefined) return { value };
   if (seen !== null && Math.abs(seen) >= EXACT_SCORE_LIMIT) return { value };
   return { value, expected: seen };
 }

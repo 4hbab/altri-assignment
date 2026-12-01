@@ -1,5 +1,5 @@
 /**
- * C. Team page: Issues. E2E-11..15 (docs/verification/e2e-spec-list.md).
+ * C. Team page: Issues. E2E-11..15, E2E-35b (docs/verification/e2e-spec-list.md).
  * Default unsolved order on Leadership: i2, i1, i5, i3, i4 (RULE-6).
  */
 import {
@@ -240,6 +240,49 @@ test('E2E-14b concurrent solve: the second browser gets the server conflict and 
   await expect(solvedI1).toContainText('Hiring pipeline is slow');
   await expect(solvedI1).toContainText('first');
   await expect(solvedI1).not.toContainText('second');
+});
+
+test('E2E-35b a priority changed from a stale view is refused, and the row shows the current priority', async ({
+  meetingPair,
+}) => {
+  const { facilitator: casey, follower: blake } = meetingPair; // u3, u2, separate contexts
+  await gotoTeam(casey, 'team_lead');
+  await gotoTeam(blake, 'team_lead');
+  await expectLive(casey);
+  await expectLive(blake);
+  const blakesSelect = issuesList(blake).getByTestId('issue-row-i3').getByLabel('Priority');
+  await expect(selectedOption(blakesSelect)).toHaveText('3');
+
+  // Keep Blake's view stale deterministically: hold his refetches of the unsolved list (the real-time
+  // invalidate still arrives; its refetch is parked until Blake has made his change).
+  const isUnsolvedList = (url: URL) => url.pathname === '/api/teams/team_lead/issues' && url.searchParams.get('status') === 'unsolved';
+  let hold = true;
+  const parked: Array<() => Promise<void>> = [];
+  let sawRefetch!: () => void;
+  const refetchParked = new Promise<void>((resolve) => (sawRefetch = resolve));
+  await blake.route(isUnsolvedList, async (route) => {
+    if (!hold) return route.continue();
+    parked.push(() => route.continue().catch(() => undefined)); // may have been aborted meanwhile
+    sawRefetch();
+  });
+
+  // Casey changes i3 from 3 to 5; Blake's page is told, but its refetch is parked.
+  await issuesList(casey).getByTestId('issue-row-i3').getByLabel('Priority').selectOption({ label: '5' });
+  await expect(selectedOption(issuesList(casey).getByTestId('issue-row-i3').getByLabel('Priority'))).toHaveText('5');
+  await refetchParked;
+  await expect(selectedOption(blakesSelect), "Blake's view is still stale").toHaveText('3');
+
+  // Blake, still seeing 3, sets 1: the server refuses (Casey's 5 is not overwritten).
+  hold = false;
+  await blakesSelect.selectOption({ label: '1' });
+  await expect(
+    alertMessage(blake, "Someone else changed this Issue's priority (it now has priority 5); your change was not saved"),
+  ).toBeVisible({ timeout: SYNC });
+  await expect(selectedOption(blakesSelect)).toHaveText('5', { timeout: SYNC });
+  for (const release of parked) await release();
+
+  await blake.reload();
+  await expect(selectedOption(issuesList(blake).getByTestId('issue-row-i3').getByLabel('Priority'))).toHaveText('5');
 });
 
 test('E2E-15a add a To-Do from an Issue: owner options, due in 7 days, linked source', async ({ page }) => {

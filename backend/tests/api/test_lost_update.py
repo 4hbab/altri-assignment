@@ -1,4 +1,4 @@
-"""Lost-update protection for scores and Issue priority: API-52..56 (BONUS-2, INT-21; SC-2, IS-4, INT-20).
+"""Lost-update protection for scores and Issue priority: API-52..55 (BONUS-2, INT-21; SC-2, IS-4, INT-20).
 
 A write may carry the value its author last saw (`expected` for a score, `expected_priority` for an
 Issue). When the key is present (an explicit `null` means "I saw an empty cell / no priority") the write
@@ -43,8 +43,19 @@ SYNC_BUDGET_S = 1.0
 # m1 "New deals closed" (at_least 10): Nov 2 = 8 (off track), Nov 9 (current week) has no score.
 M1_SCORED = "/api/teams/team_lead/measurables/m1/scores/2026-11-02"
 M1_EMPTY = "/api/teams/team_lead/measurables/m1/scores/2026-11-09"
-# m2 (2.0..4.0 between, decimals): Nov 2 = 3.0
+# m2 "Customer churn" (at_most 3.0, decimals): Nov 2 = 3.0
 M2_SCORED = "/api/teams/team_lead/measurables/m2/scores/2026-11-02"
+
+
+SOLVED_MESSAGE = "This Issue is solved; its priority can no longer change"  # INT-20, unchanged
+
+
+def stale_score_message(shown: str) -> str:
+    return f"Someone else changed this score (it is now {shown}); your value was not saved"
+
+
+def stale_priority_message(shown: str) -> str:
+    return f"Someone else changed this Issue's priority (it now has {shown}); your change was not saved"
 
 
 def cell(measurable: str, week: str, value: Any, status: str) -> dict[str, Any]:
@@ -84,7 +95,7 @@ def test_API_52_score_stale_expected_is_409_and_unchanged(as_user: AsUser) -> No
     r = blake.put(M1_SCORED, json={"value": 9, "expected": 8})  # Blake still saw 8
 
     body = assert_stale(r, cell("m1", "2026-11-02", 12, "on_track"))
-    assert "12" in body["error"]["message"], "the message names the current value"
+    assert body["error"]["message"] == stale_score_message("12"), "the message names the current value"
     assert stored_score("m1", "2026-11-02") == "12.0000"
     assert team_snapshot(blake, LEAD, LEAD_MEETING_PATHS) == before
 
@@ -138,7 +149,7 @@ def test_API_52b_expected_number_against_an_empty_cell_is_409(as_user: AsUser) -
     blake = as_user(TM_LEAD_2)
     r = blake.put(M1_EMPTY, json={"value": 9, "expected": 12})
     body = assert_stale(r, cell("m1", "2026-11-09", None, "pending"))
-    assert "empty" in body["error"]["message"]
+    assert body["error"]["message"] == stale_score_message("empty")
     assert stored_score("m1", "2026-11-09") is None
 
 
@@ -253,7 +264,7 @@ def test_API_53_priority_stale_expected_is_409_and_unchanged(as_user: AsUser) ->
     current = body["error"]["details"]["current"]
     assert current == issue(blake, "i3"), "details.current is the Issue as it is now"
     assert current["priority"] == 5
-    assert "5" in body["error"]["message"]
+    assert body["error"]["message"] == stale_priority_message("priority 5")
     assert team_snapshot(blake, LEAD, LEAD_MEETING_PATHS) == before
 
 
@@ -264,7 +275,7 @@ def test_API_53_priority_expected_null_against_a_set_priority_is_409(as_user: As
     r = casey.patch("/api/teams/team_lead/issues/i4", json={"priority": 1, "expected_priority": 2})
     body = assert_error(r, 409, "conflict")
     assert body["error"]["details"]["current"]["priority"] is None
-    assert "no priority" in body["error"]["message"]
+    assert body["error"]["message"] == stale_priority_message("no priority")
     assert issue(casey, "i4")["priority"] is None
 
 
@@ -290,7 +301,7 @@ def test_API_53_solved_issue_keeps_its_own_409(as_user: AsUser) -> None:
         body = assert_error(r, 409, "conflict")
         assert body == plain, expected
     assert plain["error"]["details"] is None
-    assert "solved" in plain["error"]["message"]
+    assert plain["error"]["message"] == SOLVED_MESSAGE
     assert issue(casey, "i6")["priority"] == 2
 
 
@@ -339,6 +350,19 @@ def test_API_54_stale_write_broadcasts_nothing(as_user: AsUser, sockets) -> None
     assert blake.put(M1_SCORED, json={"value": 9, "expected": 8}).status_code == 200
     msg = ws_wait_for(lead_ws, lambda m: m.get("type") == "invalidate", SYNC_BUDGET_S, "invalidate")
     assert "scorecard" in msg["resources"]
+
+
+def test_API_54_clearing_an_empty_cell_with_expected_null_broadcasts_nothing(
+    as_user: AsUser, sockets
+) -> None:
+    """A compare-and-set that applies but changes nothing (the cell was empty and stays empty) writes no
+    row, so there is nothing for other browsers to refetch."""
+    lead_ws, _ = sockets.open(LEAD, as_user(TM_LEAD_3))
+    ws_drain(lead_ws, quiet=0.2)
+    blake = as_user(TM_LEAD_2)
+    r = blake.put(M1_EMPTY, json={"value": None, "expected": None})
+    assert r.status_code == 200, r.text
+    ws_assert_silent(lead_ws, is_team_event, SYNC_BUDGET_S, "broadcast for a write that changed nothing")
 
 
 # ---------------------------------------------------------------------------
@@ -422,5 +446,5 @@ def test_API_55_concurrent_solve_and_priority_change_never_500(as_user: AsUser) 
         assert final["priority"] == 1
     else:
         body = assert_error(change, 409, "conflict")
-        assert body["error"]["details"] is None and "solved" in body["error"]["message"]
+        assert body["error"]["details"] is None and body["error"]["message"] == SOLVED_MESSAGE
         assert final["priority"] == 3

@@ -1,7 +1,8 @@
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { mutationOptions, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 
+import { staleCurrent } from "@/lib/api/client";
 import { api } from "@/lib/api/endpoints";
 import { queryKeys } from "@/lib/api/query-keys";
 import type { Id, Issue, IssueListStatus } from "@/lib/api/types";
@@ -25,30 +26,48 @@ export function useCreateIssue(teamId: Id) {
   });
 }
 
+export interface PriorityChange {
+  issueId: Id;
+  priority: number | null;
+  /** The priority the row showed when the user changed it, sent as `expected_priority` (INT-21). */
+  expected: number | null;
+}
+
 /**
  * Change an Issue's priority (IS-4). The row's select shows the new value at once (usePendingValue
  * in the row, and the cached Issue here) and a refusal rolls both back; the list order always
- * comes from the server's refetch, never from the client. `expected` is the priority the row showed
- * when the user changed it: if someone else changed it meanwhile the server answers 409 (INT-21)
- * and the refetch shows their value.
+ * comes from the server's refetch, never from the client. If someone else changed the priority
+ * meanwhile the server answers 409 with the current Issue (INT-21), which replaces the row until
+ * the refetch reorders the list.
+ *
+ * `scope`: one client's priority changes in a team run one at a time, in order, so a second quick
+ * change (whose `expected` is the first change's value) is sent only after the first has landed.
  */
-export function useSetPriority(teamId: Id) {
-  const queryClient = useQueryClient();
+export function setPriorityOptions(queryClient: QueryClient, teamId: Id) {
   const key = queryKeys.issues(teamId, "unsolved");
-  return useMutation({
-    mutationFn: ({ issueId, priority, expected }: { issueId: Id; priority: number | null; expected: number | null }) =>
-      api.setPriority(teamId, issueId, priority, expected),
-    onMutate: async ({ issueId, priority }) => {
+  return mutationOptions({
+    scope: { id: `priority-${teamId}` },
+    mutationFn: ({ issueId, priority, expected }: PriorityChange) => api.setPriority(teamId, issueId, priority, expected),
+    onMutate: async ({ issueId, priority }: PriorityChange) => {
       await queryClient.cancelQueries({ queryKey: key });
       const previous = queryClient.getQueryData<Issue[]>(key);
       queryClient.setQueryData<Issue[]>(key, (list) => list?.map((i) => (i.id === issueId ? { ...i, priority } : i)));
       return { previous };
     },
-    onError: (_error, _vars, context) => {
+    onError: (error, { issueId }, context) => {
       if (context?.previous) queryClient.setQueryData(key, context.previous);
+      const current = staleCurrent<Issue>(error);
+      if (current) {
+        queryClient.setQueryData<Issue[]>(key, (list) => list?.map((i) => (i.id === issueId ? current : i)));
+      }
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.resource(teamId, "issues") }),
   });
+}
+
+export function useSetPriority(teamId: Id) {
+  const queryClient = useQueryClient();
+  return useMutation(setPriorityOptions(queryClient, teamId));
 }
 
 /** Solve (IS-5). Not optimistic: a 409 (already solved elsewhere) must not resurrect the row. */

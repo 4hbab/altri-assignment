@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { mutationOptions, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import { useIssueHighlight } from "@/features/issues/issue-highlight";
 import { staleCurrent } from "@/lib/api/client";
@@ -18,8 +18,11 @@ export interface ScoreEdit {
   measurableId: Id;
   week: PlainDate;
   value: number | null;
-  /** The value the cell showed when the user started editing (null = empty), sent as `expected`. */
-  seen: number | null;
+  /**
+   * The value the cell showed when the user started editing (null = empty), sent as `expected`.
+   * Undefined if unknown: then no `expected` is sent.
+   */
+  seen?: number | null;
 }
 
 function replaceCell(scorecard: Scorecard, edit: { measurableId: Id; week: PlainDate }, update: (c: Cell) => Cell): Scorecard {
@@ -38,14 +41,18 @@ function replaceCell(scorecard: Scorecard, edit: { measurableId: Id; week: Plain
  * response arrives with the recomputed one. A refusal restores the previous cell; a stale-write
  * 409 (someone else saved first, INT-21) shows the server's current cell instead, and the refetch
  * confirms it.
+ *
+ * `scope`: one client's score writes in a team run one at a time, in order. Each names the value
+ * the user saw as `expected`, so a second quick save must not reach the server before the first
+ * has landed, or it would be refused as stale against the user's own first save.
  */
-export function useUpdateScore(teamId: Id) {
-  const queryClient = useQueryClient();
+export function updateScoreOptions(queryClient: QueryClient, teamId: Id) {
   const key = queryKeys.scorecard(teamId);
-  return useMutation({
+  return mutationOptions({
+    scope: { id: `score-${teamId}` },
     mutationFn: (edit: ScoreEdit) =>
       api.putScore(teamId, edit.measurableId, edit.week, scoreWriteBody(edit.value, edit.seen)),
-    onMutate: async (edit) => {
+    onMutate: async (edit: ScoreEdit) => {
       await queryClient.cancelQueries({ queryKey: key });
       const previous = queryClient.getQueryData<Scorecard>(key);
       if (previous) queryClient.setQueryData<Scorecard>(key, replaceCell(previous, edit, (c) => ({ ...c, value: edit.value })));
@@ -63,6 +70,11 @@ export function useUpdateScore(teamId: Id) {
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
   });
+}
+
+export function useUpdateScore(teamId: Id) {
+  const queryClient = useQueryClient();
+  return useMutation(updateScoreOptions(queryClient, teamId));
 }
 
 /** Make it an Issue (SC-3): 201 creates, 200 returns the open Issue; either way it is highlighted. */

@@ -30,6 +30,7 @@ from pydantic import (
     BaseModel,
     BeforeValidator,
     ConfigDict,
+    Field,
     PlainSerializer,
     StringConstraints,
     WithJsonSchema,
@@ -159,6 +160,18 @@ ExactNumber = Annotated[
 ]
 
 Role = Literal["admin", "team_member", "observer"]
+
+
+def _drop_default(schema: dict[str, Any]) -> None:
+    schema.pop("default", None)
+
+
+def expected_field(description: str) -> Any:
+    """An optional compare-and-set field (INT-21: `expected`, `expected_priority`). Absent and an explicit
+    `null` mean different things (last write wins vs "I saw nothing stored"; routes tell them apart with
+    `model_fields_set`), so the schema documents it as optional with NO default: a `"default": null` would
+    tell clients that leaving it out is the same as sending `null`."""
+    return Field(default=None, description=description, json_schema_extra=_drop_default)
 
 
 class StrictBody(BaseModel):

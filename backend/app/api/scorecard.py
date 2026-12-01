@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 
 from fastapi import APIRouter, Request, Response
 from sqlalchemy import delete, select, update
@@ -34,7 +35,7 @@ from . import views
 from .body import RawBody, json_body, parse_body
 from .deps import DB, TeamCtx, get_in_team, require_writer
 from .exact_json import decimal_text, exact_error_response, exact_response
-from .schemas import CellOut, IssueOut, JsonNumber, ScorecardOut, StrictBody, error_responses
+from .schemas import CellOut, IssueOut, JsonNumber, ScorecardOut, StrictBody, error_responses, expected_field
 from .writes import new_id, publish
 
 router = APIRouter(prefix="/api/teams/{team_id}", tags=["scorecard"])
@@ -48,7 +49,11 @@ class ScoreIn(StrictBody):
     means an empty cell. When present, the write applies only if the stored score still equals it."""
 
     value: JsonNumber | None
-    expected: JsonNumber | None = None
+    expected: JsonNumber | None = expected_field(
+        "Optional (INT-21): the score the client last saw; `null` = an empty cell. If present and the stored "
+        "score differs (numeric comparison), 409 with the current cell in `details.current`. Leave it out "
+        "for last write wins."
+    )
 
     def has_expected(self) -> bool:
         """True when the client sent `expected` at all (an explicit `null` included)."""
@@ -132,16 +137,17 @@ def put_score(
     goal = goal_of(measurable.goal_type, measurable.goal_value, measurable.goal_min, measurable.goal_max)
 
     if body.has_expected():
-        applied = write_score_if_unchanged(db, measurable.id, week_start, body.value, body.expected)
+        outcome = write_score_if_unchanged(db, measurable.id, week_start, body.value, body.expected)
     else:
         write_score(db, measurable.id, week_start, body.value)
-        applied = True
+        outcome = "written"
     stored = stored_score(db, measurable.id, week_start)
-    if not applied:
+    if outcome == "stale":
         db.rollback()  # nothing was written; nothing is published
         return stale_score_response(views.cell_out(measurable.id, goal, week_start, stored, now))
     db.commit()
-    publish(request, ctx.team_id, ["scorecard"])
+    if outcome == "written":  # an empty cell confirmed empty changed nothing: nothing to refetch
+        publish(request, ctx.team_id, ["scorecard"])
     return exact_response(views.cell_out(measurable.id, goal, week_start, stored, now))
 
 
@@ -159,12 +165,16 @@ def write_score(db: DB, measurable_id: str, week: date, value: Decimal | None) -
     )
 
 
+ScoreWriteOutcome = Literal["written", "unchanged", "stale"]
+
+
 def write_score_if_unchanged(
     db: DB, measurable_id: str, week: date, value: Decimal | None, expected: Decimal | None
-) -> bool:
+) -> ScoreWriteOutcome:
     """Compare-and-set (BONUS-2, INT-21) in ONE conditional statement, so there is no window between the
-    comparison and the write; True if the stored score equalled `expected` (None = no row) and `value` is
-    now stored (None = no row).
+    comparison and the write. "stale": the stored score did not equal `expected` (None = no row), nothing
+    written. "written": it did, and `value` is now stored (None = no row). "unchanged": an empty cell
+    cleared with `expected` None, which matches and writes nothing.
 
     - expected set:  `UPDATE ... WHERE value = :expected` / `DELETE ... WHERE value = :expected`. A
       concurrent writer that saw the same value waits for the winner's row lock, then re-checks the
@@ -177,14 +187,14 @@ def write_score_if_unchanged(
     key = (Score.measurable_id == measurable_id, Score.week_start == week)
     if expected is None:
         if value is None:
-            return stored_score(db, measurable_id, week) is None
+            return "unchanged" if stored_score(db, measurable_id, week) is None else "stale"
         inserted = db.execute(
             insert(Score)
             .values(measurable_id=measurable_id, week_start=week, value=value)
             .on_conflict_do_nothing(index_elements=[Score.measurable_id, Score.week_start])
             .returning(Score.measurable_id)
         ).first()
-        return inserted is not None
+        return "written" if inserted is not None else "stale"
     if value is None:
         changed = db.execute(
             delete(Score).where(*key, Score.value == expected).returning(Score.measurable_id)
@@ -197,7 +207,7 @@ def write_score_if_unchanged(
             .returning(Score.measurable_id)
             .execution_options(synchronize_session=False)
         )
-    return changed.first() is not None
+    return "written" if changed.first() is not None else "stale"
 
 
 def stale_score_response(current: CellOut) -> Response:

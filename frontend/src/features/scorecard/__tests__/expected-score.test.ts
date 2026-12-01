@@ -1,6 +1,6 @@
 /**
  * Lost-update protection for scores (BONUS-2, INT-21): the body the score editor sends and the
- * value it was looking at (src/features/scorecard/expected-score.ts). FE-36..39.
+ * value it was looking at (src/features/scorecard/expected-score.ts). FE-36..39, FE-47.
  */
 import { describe, expect, it } from "vitest";
 
@@ -46,6 +46,14 @@ describe("scoreWriteBody", () => {
     expect(scoreWriteBody(1, 1e11)).toEqual({ value: 1 });
     expect(scoreWriteBody(1, -999_999_999_999.0003)).toEqual({ value: 1 });
     expect("expected" in scoreWriteBody(null, 5e11)).toBe(false);
+  });
+});
+
+describe("scoreWriteBody without a seen value", () => {
+  it("FE-47 omits `expected` when the editor's starting value is unknown (never guesses it from the cache)", () => {
+    expect(scoreWriteBody(12, undefined)).toEqual({ value: 12 });
+    expect("expected" in scoreWriteBody(12, undefined)).toBe(false);
+    expect(JSON.stringify(scoreWriteBody(null, undefined))).toBe('{"value":null}');
   });
 });
 

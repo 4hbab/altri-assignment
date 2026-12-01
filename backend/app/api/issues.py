@@ -30,7 +30,7 @@ from ..models import Issue, Todo
 from . import views
 from .body import RawBody, json_body, parse_body
 from .deps import DB, TeamCtx, get_in_team, is_allowed_owner, require_writer
-from .schemas import EntityId, IssueOut, Note, StrictBody, Title, TodoOut, error_responses
+from .schemas import EntityId, IssueOut, Note, StrictBody, Title, TodoOut, error_responses, expected_field
 from .writes import active_meeting_id, new_id, publish, record_now
 
 router = APIRouter(prefix="/api/teams/{team_id}", tags=["issues"])
@@ -54,7 +54,11 @@ class PriorityIn(StrictBody):
     last saw, same rules (`null` = none); when present the change applies only if it still matches."""
 
     priority: Priority | None
-    expected_priority: Priority | None = None
+    expected_priority: Priority | None = expected_field(
+        "Optional (INT-21): the priority the client last saw; `null` = no priority. If present and the "
+        "stored priority differs, 409 with the current Issue in `details.current`. Leave it out for last "
+        "write wins."
+    )
 
     def has_expected(self) -> bool:
         """True when the client sent `expected_priority` at all (an explicit `null` included)."""
@@ -155,7 +159,12 @@ def set_priority(request: Request, ctx: TeamCtx, db: DB, raw: RawBody, issue_id:
         issue_key = issue.id
         db.rollback()  # nothing was written; nothing is published
         # Which condition failed decides the message; the stored row says whether it is solved (INT-20).
-        solved = db.execute(select(Issue.solved_at).where(Issue.id == issue_key)).scalar_one() is not None
+        solved = (
+            db.execute(
+                select(Issue.solved_at).where(Issue.team_id == ctx.team_id, Issue.id == issue_key)
+            ).scalar_one()
+            is not None
+        )
         if solved:
             raise conflict(SOLVED_PRIORITY_MESSAGE)
         current = views.one_issue(db, ctx.team_id, issue_key, clock.now(db))

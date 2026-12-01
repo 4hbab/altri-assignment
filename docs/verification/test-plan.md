@@ -139,7 +139,8 @@ These prove every Team page and Meeting page requirement at the API level, not o
 | API-52d | No `expected`: last write wins for set and clear (SC-2 unchanged) | SC-2, INT-21 | ✅ |
 | API-52e | `expected` validated like `value` (string, boolean, 5 decimals, ≥10^12, NaN, list, missing `value`, unknown key → 422, nothing written); Observer still 403, other team still 404 (even with an invalid `expected`) | AUTH-5, AUTH-3, AUTH-4, INT-8 | ✅ |
 | API-53 | Priority with `expected_priority`: matching → 200 (incl. `null` ↔ set, same value); stale or `null` vs set → 409 with `details.current` = the Issue; absent → last write wins; a solved Issue → INT-20's own 409 (`details: null`, "solved") whatever `expected_priority` says; 0/6/"3"/3.0/true/missing `priority`/unknown key → 422; Observer 403; other team 404 | BONUS-2, IS-4, INT-20, INT-21 | ✅ |
-| API-54 | A stale (409) score or priority write broadcasts nothing; the next matching write broadcasts `invalidate` | MT-6, INT-21 | ✅ |
+| API-54 | A stale (409) score or priority write broadcasts nothing; the next matching write broadcasts `invalidate`; clearing an empty cell with `expected: null` (applies, changes nothing) broadcasts nothing | MT-6, INT-21 | ✅ |
+| API-25 (INT-21) | `ScoreIn.expected` and `PriorityIn.expected_priority` are optional, nullable, have a description and **no `default`** in `/openapi.json` (absent ≠ `null`); the score PUT and priority PATCH document their 409 | PLAT-5, INT-21 | ✅ |
 | API-55 | Concurrent writers with the same `expected`: 2 and 10 score updates, 10 inserts into an empty cell, clears racing updates, 10 priority changes → exactly one 200, the rest 409 carrying the winner's value; a priority change racing a solve → 200 or INT-20's 409, never 500 | BONUS-2, INT-21 | ✅ |
 | API-01b | Observer of another team: every write → 404 identical to a missing team (never 403); team check precedes validation and state | INT-8, AUTH-3 | ✅ |
 | API-11b | Server-owned fields in request bodies (owner, due date, done_at, created_at, team, id, solved_at, user_id, meeting_id, measurable/week) → 422, nothing written | AUTH-5, IS-3, IS-6, TD-3, MT-8 | ✅ |
@@ -210,6 +211,9 @@ Sub-cases (`RT-04b`, `DB-07c`, …) sharpen a parent case. Each is named after i
 | FE-32..35 | `formatPercent` | 90/13/100 %; 0 is "0%"; null is "No To-Dos due"; server value shown as-is | ✅ |
 | FE-36..39 | `scoreWriteBody`, `cellValue` (`src/features/scorecard/__tests__/expected-score.test.ts`) | `expected` always names the value seen, `null` for an empty cell; exact below 10^11; omitted (last write wins) at or above 10^11; the shown value of a cell | ✅ |
 | FE-40..41 | `staleCurrent` (`src/lib/api/__tests__/client.test.ts`) | `details.current` of a stale-write 409; null for INT-20's 409, other 409s, other statuses, non-API errors | ✅ |
+| FE-42..43 | `updateScoreOptions` (`src/features/scorecard/__tests__/score-mutation.test.ts`, through TanStack's `MutationObserver`) | scope `score-{team}`: a second quick save is sent only after the first settles; a stale 409 puts the server's current cell in the cache | ✅ |
+| FE-44..46 | `setPriorityOptions` (`src/features/issues/__tests__/priority-mutation.test.ts`) | scope `priority-{team}`: a second quick change is sent only after the first settles; a stale 409 replaces the row with `details.current`; any other refusal (INT-20) rolls back | ✅ |
+| FE-47 | `scoreWriteBody` with an unknown starting value | no `expected` key at all (never guessed from the cache) | ✅ |
 
 ## 4. Rules report checks (REP)
 
@@ -237,7 +241,7 @@ Sub-cases (`RT-04b`, `DB-07c`, …) sharpen a parent case. Each is named after i
 | AUTH-5 | API-11, API-12, API-14, API-19 |
 | SC-1 | RT-04..06, API-29, API-41, E2E-05, FE-23..27 (`weekLabel`) |
 | SC-2 | API-14, API-30, API-52d, E2E-06, E2E-07 |
-| BONUS-2 / INT-21 | API-52..55, FE-36..41, E2E-35 |
+| BONUS-2 / INT-21 | API-52..55, API-25 (INT-21), FE-36..47, E2E-35, E2E-35b |
 | SC-3 / RULE-8 | API-03..06, API-05b, DB-01, DB-02, E2E-08..10 |
 | IS-1 / RULE-6 | RT-17, RT-18, API-31, API-34, E2E-11, FE-28..31 (`issueSourceLabel`) |
 | IS-2..IS-5 | API-11, API-32..35, E2E-12..14 |

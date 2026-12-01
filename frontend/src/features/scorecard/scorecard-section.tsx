@@ -33,10 +33,8 @@ export function ScorecardSection({ highlightWeek }: { highlightWeek?: PlainDate 
   const [inputError, setInputError] = useState<string | null>(null);
 
   const save = (key: CellKey, raw: string) => {
-    const seen =
-      editing?.measurableId === key.measurableId && editing.week === key.week
-        ? editing.seen
-        : cellValue(scorecard.data, key);
+    // Only the editor that was opened knows what the user saw; never substitute the (possibly newer) cache.
+    const seen = editing?.measurableId === key.measurableId && editing.week === key.week ? editing.seen : undefined;
     setEditing(null);
     const parsed = parseScoreInput(raw);
     if (!parsed.ok) {

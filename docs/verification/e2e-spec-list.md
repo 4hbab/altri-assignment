@@ -5,7 +5,7 @@ This is the full list of end-to-end specs, written so each one can be implemente
 - Test titles must start with the spec ID (e.g. `test('E2E-22 facilitator advances, follower follows', …)`).
 - Requirement IDs refer to [`../requirements.md`](../requirements.md).
 
-**Status:** all E2E-01..34 (incl. 12b, 14b, 25b, 26b) ✅ passing in `scripts/verify.sh --strict` (40 specs); E2E-35 (BONUS-2) ✅ passing against the local stack, not yet in a `--strict` run; E2E-99 ✅ fails by design, trace committed in `docs/verification/artifacts/`.
+**Status:** all E2E-01..34 (incl. 12b, 14b, 25b, 26b) ✅ passing in `scripts/verify.sh --strict` (40 specs); E2E-35 and E2E-35b (BONUS-2) ✅ passing locally (full Playwright run on the local non-Docker stack, 42 specs in all; only the known environmental E2E-30 failure there); E2E-99 ✅ fails by design, trace committed in `docs/verification/artifacts/`.
 
 **Priorities:**
 - **P0**: required by the brief. The brief requires exactly one spec: **E2E-22**.
@@ -120,6 +120,11 @@ This is the full list of end-to-end specs, written so each one can be implemente
 - Expect: u2 sees a `role="alert"` with the server's message "Someone else changed this score (it is now 12)…"; u2's cell shows **12**, on_track (not 9) within 1.5 s; after a reload both browsers show 12.
 - Then u2 saves 9 from the current view: it is accepted (off_track) and no conflict alert remains.
 - API-55 is the authoritative concurrency test; this spec checks what the user sees.
+
+**E2E-35b · A priority changed from a stale view is refused** · P2 · BONUS-2, IS-4, INT-21
+- Two contexts (u3, u2) on Leadership; i3 shows priority 3 in both. u2's refetches of the unsolved list are held (`page.route`) so his view stays stale deterministically; the real-time `invalidate` still arrives and its refetch is parked.
+- u3 sets **i3** to **5**. Once u2's refetch is parked, u2's select still shows 3; the hold is lifted and u2 selects **1**.
+- Expect: u2 sees `role="alert"` "Someone else changed this Issue's priority (it now has priority 5); your change was not saved"; u2's i3 select shows **5** within 1.5 s; after a reload it is still 5.
 
 ## C. Team page: Issues, To-Dos, Rocks
 

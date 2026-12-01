@@ -292,7 +292,7 @@ The header is a `banner` landmark and shows the signed-in user's name, `team-swi
 |---|---|
 | Goal | `measurable-goal-{id}` with text exactly **"≥ {value}"**, **"≤ {value}"**, **"{min}–{max}"** (en dash) or **"= {value}"**. Numbers use JavaScript's default formatting (`3.0` shows as `3`). |
 | Make it an Issue result | A `role="status"` message: **"Issue created: {title}"** for a new Issue, or **"Existing Issue: {title}"** when the open one is returned. That row also gets `data-highlighted="true"`. |
-| Errors | A server refusal (409/422/403) is shown in a `role="alert"` element with the server's message, and any optimistic change is rolled back. A stale score or priority (409, INT-21) then shows the server's current value (E2E-35). |
+| Errors | A server refusal (409/422/403) is shown in a `role="alert"` element with the server's message, and any optimistic change is rolled back. A stale score or priority (409, INT-21) then shows the server's current value (E2E-35, E2E-35b). |
 | Scorecard grid | A `table`: one `columnheader` per week named **"{Mon D}"** (e.g. "Aug 17" … "Nov 9"), one `row` per Measurable showing name, owner, goal and unit. In the meeting Scorecard section, the last closed week's column header has `aria-current="date"`. |
 | Dates | Displayed as **"{Mon D}"** (e.g. due "Nov 18"); year and time of day are optional extras. |
 | Connection | `connection-status` is rendered on both the team page and the meeting page. |
